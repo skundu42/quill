@@ -154,7 +154,7 @@ final class TinyASREngine: TinyASRTranscribing, @unchecked Sendable {
     private static let sampleRate = 16_000
     private static let maxSessionSamples = 16_000 * 60 * 30 // 30 minutes
 
-    private let modelManager: TinyASRModelManager
+    private let customModelManager: TinyASRModelManager?
     private let inferenceQueue = DispatchQueue(
         label: "com.quill.tinyasr.inference",
         qos: .userInitiated
@@ -167,8 +167,8 @@ final class TinyASREngine: TinyASRTranscribing, @unchecked Sendable {
     private var cachedLID: LoadedLIDModelBox?
     private var lastDetectedLanguageCode: String?
 
-    init(modelManager: TinyASRModelManager = .shared) {
-        self.modelManager = modelManager
+    init(modelManager: TinyASRModelManager? = nil) {
+        self.customModelManager = modelManager
         self.threadCount = Self.detectOptimalThreadCount()
     }
 
@@ -449,22 +449,24 @@ final class TinyASREngine: TinyASRTranscribing, @unchecked Sendable {
     }
 
     private func snapshotInstalledAssets() async -> InstalledAssetsSnapshot {
-        await MainActor.run {
-            modelManager.refreshInstalledState()
+        let customManager = customModelManager
+        return await MainActor.run {
+            let manager = customManager ?? TinyASRModelManager.shared
+            manager.refreshInstalledState()
             let fm = FileManager.default
             var urls: [String: URL] = [:]
-            for packID in modelManager.installedPackIDs {
-                urls[packID] = modelManager.localURL(forPackID: packID)
+            for packID in manager.installedPackIDs {
+                urls[packID] = manager.localURL(forPackID: packID)
             }
             return InstalledAssetsSnapshot(
-                installedPackIDs: modelManager.installedPackIDs,
+                installedPackIDs: manager.installedPackIDs,
                 packURLs: urls,
-                vadURL: modelManager.vadURL,
-                lidURL: modelManager.lidURL,
-                paraURL: modelManager.paraURL,
-                hasVAD: fm.fileExists(atPath: modelManager.vadURL.path),
-                hasLID: fm.fileExists(atPath: modelManager.lidURL.path),
-                hasPara: fm.fileExists(atPath: modelManager.paraURL.path)
+                vadURL: manager.vadURL,
+                lidURL: manager.lidURL,
+                paraURL: manager.paraURL,
+                hasVAD: fm.fileExists(atPath: manager.vadURL.path),
+                hasLID: fm.fileExists(atPath: manager.lidURL.path),
+                hasPara: fm.fileExists(atPath: manager.paraURL.path)
             )
         }
     }

@@ -40,8 +40,8 @@ final class DictationController {
         state: AppState,
         preferences: AppPreferences,
         stats: LocalStatsStore,
-        history: DictationHistoryStore = .shared,
-        modelManager: TinyASRModelManager = .shared,
+        history: DictationHistoryStore? = nil,
+        modelManager: TinyASRModelManager? = nil,
         transcriber: any TinyASRTranscribing = TinyASREngine.shared,
         audioRecorder: any AudioRecording = AudioRecorder(),
         insertionService: (any TextInsertionServing)? = nil,
@@ -50,8 +50,8 @@ final class DictationController {
         self.state = state
         self.preferences = preferences
         self.stats = stats
-        self.history = history
-        self.modelManager = modelManager
+        self.history = history ?? .shared
+        self.modelManager = modelManager ?? .shared
         self.transcriber = transcriber
         self.audioRecorder = audioRecorder
         self.insertionService = insertionService ?? TextInsertionService()

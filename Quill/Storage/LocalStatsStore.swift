@@ -40,13 +40,15 @@ final class LocalStatsStore: ObservableObject {
         self.defaults = defaults
         self.calendar = calendar
         self.now = now
+        let savedTotalWords = defaults.integer(forKey: Key.totalWords)
+        let savedDuration = max(0, defaults.double(forKey: Key.totalDurationSeconds))
         totalDictations = defaults.integer(forKey: Key.totalDictations)
-        totalWords = defaults.integer(forKey: Key.totalWords)
+        totalWords = savedTotalWords
         todayDictations = defaults.integer(forKey: Key.todayDictations)
         todayWords = defaults.integer(forKey: Key.todayWords)
         streakDays = defaults.integer(forKey: Key.streakDays)
-        totalDurationSeconds = max(0, defaults.double(forKey: Key.totalDurationSeconds))
-        averageWPM = Self.computeAverageWPM(words: totalWords, durationSeconds: totalDurationSeconds)
+        totalDurationSeconds = savedDuration
+        averageWPM = Self.computeAverageWPM(words: savedTotalWords, durationSeconds: savedDuration)
         rollToCurrentDayIfNeeded()
     }
 
