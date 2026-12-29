@@ -2,88 +2,91 @@
   <img src="website/public/brand/quill-logo.svg" width="88" height="88" alt="Quill logo">
 </p>
 
-<h1 align="center">Quill</h1>
+<h1 align="center">Quill 2.0</h1>
 
 <p align="center">
-  <strong>Fast, system-wide voice typing for macOS.</strong><br>
-  Speak naturally, then let Quill place your words wherever you are writing.
+  <strong>100% offline, system-wide voice typing for macOS — powered by Telegram TinyASR.</strong><br>
+  Hold <kbd>fn</kbd>, speak naturally in 75 languages, and let Quill place clean, app-styled text wherever your cursor is.
 </p>
 
 <p align="center">
-  macOS 14+ &nbsp;·&nbsp; Open source &nbsp;·&nbsp; Local Bark or configurable Gemini
+  macOS 14+ (Apple Silicon &amp; Intel) &nbsp;·&nbsp; 100% On-Device &nbsp;·&nbsp; Apache 2.0 &nbsp;·&nbsp; Zero Accounts
 </p>
 
 ---
 
-Place your cursor in an editable field, hold <kbd>⌥ Option</kbd> + <kbd>Space</kbd>, speak, and release. Your transcript appears at the original cursor so you can keep working without changing context.
+Place your cursor in any text field, hold <kbd>fn</kbd> (or a custom shortcut like <kbd>⌥ Option</kbd> + <kbd>Space</kbd>), speak, and release. Quill streams your speech live in a draggable floating Flow Bar, runs a full-context second pass locally, and inserts polished text straight at your cursor—with zero cloud calls, zero subscriptions, and zero audio ever leaving your Mac.
 
 <p align="center">
-  <img src="docs/images/quill-main-window.png" width="900" alt="Quill main app window showing dictation controls and local usage statistics">
+  <img src="docs/images/quill-main-window.png" width="900" alt="Quill main app window showing dictation controls, language packs, and local insights">
 </p>
+
+## Powered exclusively by Telegram TinyASR
+
+Quill 2.0 embeds [Telegram TinyASR](https://github.com/TelegramMessenger/tinyasr) (Apache 2.0) via a native Rust static library built for both Apple Silicon and Intel Macs:
+
+- **Compact language packs:** Quantized INT4 Zipformer models weighing only **~30–38 MiB per language pack**. Download only the languages you use once, then dictate completely offline—even in airplane mode.
+- **Instant on-device speed:** Up to **~155× faster than real time** on Apple Silicon Macs, running natively on macOS 14+ (Apple Silicon & Intel).
+- **75 languages + 78-language auto-detection:** Built-in **TinyLID** automatically detects 78 languages, with offline recognition across 75 languages including **Hindi / Hinglish**, Marathi, Tamil, Telugu, Kannada, Malayalam, Bengali, Gujarati, Punjabi, English, Spanish, French, German, Mandarin Chinese, Japanese, Arabic, Russian, and more.
+- **Built-in Silero VAD & TinyPar:** Instant voice activity detection, automatic paragraphing (**TinyPar**), and **dual-pass decoding** (low-latency live streaming preview + full-context second pass on release).
 
 ## Features
 
-- **Dictate across macOS:** Write in browsers, editors, messaging apps, and other standard text fields.
-- **Use the workflow you prefer:** Choose hold-to-speak or press-to-start/stop dictation.
-- **Customize every shortcut:** Record any modified-key shortcut for dictation and for pasting your latest transcript.
-- **Choose your microphone:** Follow the macOS default input or select a specific connected microphone.
-- **Choose your transcription model:** Underdog Bark 3.0 runs locally by default on supported Macs; Gemini remains available with your own API key and model ID.
-- **Keep audio on your Mac:** Bark transcribes English verbatim and works offline after its one-time model download.
-- **Get cleaner text with Gemini:** Smart mode improves punctuation and readability; Verbatim mode stays closer to your exact words.
-- **Speak in your language with Gemini:** Let Quill detect the language or select a preferred language.
-- **Teach Gemini your terminology:** Add names, technical terms, acronyms, and product vocabulary.
-- **See what is happening:** A lightweight floating indicator responds while Quill listens and processes speech.
-- **Track simple local usage:** View daily and lifetime dictation and word counts without saving transcript history.
+- **One gesture, everywhere:** Hold <kbd>fn</kbd> (or a custom shortcut like <kbd>⌥ Option</kbd> + <kbd>Space</kbd>) to speak and release to insert at your cursor; **double-tap <kbd>fn</kbd>** for hands-free paragraphs; press <kbd>Esc</kbd> anytime to cancel.
+- **Live Streaming Flow Bar:** Draggable floating pill displaying live waveform bars, real-time streaming preview, and the active language indicator without stealing window focus.
+- **Speak messily, write clearly:** Local filler-word removal, spoken self-correction backtracking (*“Friday, no wait, Thursday”* → *“Thursday”*), spoken punctuation, bulleted list formatting, and automatic paragraphing—100% on-device.
+- **App-Aware Personas:** Automatically adapts tone and formatting to your active macOS app—**Casual** in Messages & WhatsApp, **Clean** in Slack, **Formal** in Mail, and **Developer** syntax in Cursor, Xcode, & Terminal (plus **Verbatim** mode whenever exact wording matters).
+- **Personal Dictionary:** Teach teammates’ names, product acronyms, and technical jargon once—biasing Telegram TinyASR directly on-device so terms land spelled right on the first try.
+- **Spoken Snippets:** Expand short spoken triggers such as *“my calendar link”* or *“staging URL”* into full links, templates, or signatures in any Mac app.
+- **Local History & Insights + Private Mode:** Searchable on-device history with WPM, daily streaks, and time-saved insights—plus **one-click Private Mode** whenever you want zero transcript history saved.
+- **Microphone flexibility:** Follow the macOS default input or lock to a preferred microphone, with seamless fallback if a device is unplugged.
 
 ## Getting started
 
 ### What you need
 
-- **Bark:** An Apple Silicon Mac running macOS 15 or later, plus internet access for a one-time model download of about 202 MB. No API key or Python installation is needed.
-- **Gemini:** A Mac running macOS 14 or later and a Gemini API key with access to a compatible Live transcription model.
+- A Mac running **macOS 14 or later** (Apple Silicon or Intel)
+- Internet access **once** during onboarding to download your first ~30–38 MiB Telegram TinyASR language pack (after that, Quill runs 100% offline)
+- Zero accounts, zero subscriptions, and zero external credentials required
 
-New installations default to Bark. Existing installations keep their Gemini configuration when upgrading. Switch models anytime in **Settings → Models**. Bark currently transcribes English verbatim; Smart cleanup, language selection, and custom vocabulary apply only to Gemini.
+### Set up Quill 2.0
 
-### Get a Gemini API key (optional)
+1. Download the latest `Quill-macOS.dmg` from [GitHub Releases](https://github.com/skundu42/quill/releases/latest) and move `Quill.app` to your **Applications** folder.
+2. Open Quill and follow onboarding to allow **Microphone** and **Accessibility** access.
+3. Choose your preferred TinyASR language pack(s) (~33 MB each) and let them finish downloading.
+4. Click inside any editable text field (Slack, Mail, Cursor, Messages, Notes, or a browser).
+5. Hold <kbd>fn</kbd>, speak naturally, and release.
 
-1. Open the [Google AI Studio API keys page](https://aistudio.google.com/app/apikey) and sign in with your Google account.
-2. Select **Create API key**, then choose or create a Google Cloud project when prompted.
-3. Copy the generated key and save it under **Settings → Models → Gemini**, or choose Gemini during onboarding.
-
-The model field accepts either `gemini-3.5-transcribe-live` or `models/gemini-3.5-transcribe-live`. If transcription fails, the full error stays visible in **Home** and **Models** until dismissed or you start again. If Google reports depleted prepaid credits, add credits in [Google AI Studio](https://ai.studio/projects) or save a key from a funded project.
-
-### Set up Quill
-
-1. Move `Quill.app` to your **Applications** folder and open it.
-2. Follow onboarding to allow **Microphone** and **Accessibility** access.
-3. Download Bark during onboarding, or choose Gemini and save your API key. Then finish setup.
-4. Click inside any editable text field.
-5. Hold <kbd>⌥ Option</kbd> + <kbd>Space</kbd>, speak, then release.
-
-Quill remains available from the menu bar. Open its settings to change the shortcuts, microphone, dictation behavior, transcription style, language, vocabulary, launch-at-login preference, or transcription model.
+Quill stays accessible from the menu bar. Open the app window to manage downloaded language packs, App-Aware Personas, Personal Dictionary, Spoken Snippets, shortcuts, microphone input, Private Mode, and local insights.
 
 ## Everyday controls
 
 | Action | Default behavior |
 | --- | --- |
-| Start dictating | Hold <kbd>⌥ Option</kbd> + <kbd>Space</kbd> |
-| Finish and insert | Release the shortcut |
-| Paste the latest transcript again | Press <kbd>⌃ Control</kbd> + <kbd>⌥ Option</kbd> + <kbd>V</kbd> |
+| Hold-to-speak dictation | Hold <kbd>fn</kbd> (customizable, e.g. <kbd>⌥ Option</kbd> + <kbd>Space</kbd>) |
+| Finish and insert at cursor | Release the shortcut |
+| Hands-free dictation | Double-tap <kbd>fn</kbd> to start; tap <kbd>fn</kbd> again to finish |
 | Cancel dictation | Press <kbd>Esc</kbd> |
-| Open Quill | Select the Quill icon in the menu bar |
-| Change the model or Gemini API key | Open **Settings → Models** |
-| Check for updates | Choose **Quill → Check for Updates…** or use the button in the app sidebar |
+| Paste the latest transcript again | Press <kbd>⌃ Control</kbd> + <kbd>⌥ Option</kbd> + <kbd>V</kbd> |
+| Toggle Private Mode | Click the menu bar icon → **Private Mode** |
+| Manage languages, personas, dictionary & snippets | Open **Quill** from the menu bar |
+| Check for updates | Choose **Quill → Check for Updates…** or use the sidebar button |
 
-Both global shortcuts are customizable from **Settings → Dictation**. Click a shortcut field, then press any non-modifier key together with Command, Option, Control, or Shift. Microphone selection is on the same page. If a specifically selected microphone is unavailable, Quill temporarily uses the current macOS default without forgetting the preferred device.
+Global shortcuts are fully customizable in **Settings → Dictation**. If a custom canvas or remote desktop app does not expose a standard macOS insertion target, Quill automatically places the finished transcript on your clipboard so you never lose a dictation.
 
 ## Privacy and local data
 
-Accessibility permission is used only to return focus to the original text field and insert the completed transcript. Microphone permission is used only while dictation is active. Bark processes audio locally on your Mac. When Gemini is selected, audio streams directly to Google for transcription. Quill does not save audio or transcript history. The Gemini API key is saved in a local file restricted to your user account.
+- **100% on-device audio processing:** All audio capture, Silero VAD, TinyLID language detection, TinyASR decoding, TinyPar paragraphing, and cleanup run locally in memory on your Mac. **Zero bytes of audio ever leave your device.**
+- **No audio recordings stored:** Microphone buffers exist only in RAM during an active session and are cleared immediately upon completion or cancellation.
+- **Optional local history with Private Mode:** Transcript history, WPM metrics, and time-saved stats stay strictly on your Mac. Enable one-click **Private Mode** to disable saving transcript history completely, or clear local data anytime in Settings.
+- **Minimal permissions:** Microphone access is used only while dictation is active; Accessibility access is used only to identify the active app for App-Aware Personas and insert text at your cursor.
 
 ## Development
 
-See [Building Quill from Source](docs/BUILDING.md) for local development, testing, release signing, and GitHub publishing instructions.
+See [Building Quill from Source](docs/BUILDING.md) for Rust + TinyASR build instructions (`./scripts/build-tinyasr.sh`), XcodeGen setup, testing, universal release signing, and GitHub publishing.
 
-## License
+## License & attribution
 
-Quill is available under the [Apache License 2.0](LICENSE), except for the adapted Bark runtime portions licensed under CC BY 4.0. See [Bark attribution and license details](docs/BARK.md).
+Quill is licensed under the [Apache License 2.0](LICENSE).
+
+Quill 2.0 is powered by **Telegram TinyASR** (quantized INT4 Zipformer ASR models, Silero VAD, TinyLID, and TinyPar), also open-source under the **Apache License 2.0**.

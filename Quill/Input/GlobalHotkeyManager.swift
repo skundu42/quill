@@ -17,7 +17,8 @@ enum GlobalHotkeyAction: Equatable {
         guard event.keyCode == UInt16(kVK_Escape) else { return false }
         let modifiers = ShortcutModifiers(eventFlags: event.modifierFlags)
         return modifiers.isEmpty || (
-            mode == .pushToTalk && modifiers.isSubset(of: dictationShortcut?.modifiers ?? [])
+            (mode == .pushToTalk || mode == .hybrid)
+                && modifiers.isSubset(of: dictationShortcut?.modifiers ?? [])
         )
     }
 
@@ -31,7 +32,7 @@ enum GlobalHotkeyAction: Equatable {
         }
 
         switch mode {
-        case .pushToTalk:
+        case .pushToTalk, .hybrid:
             if eventKind == UInt32(kEventHotKeyPressed) { return .press }
             if eventKind == UInt32(kEventHotKeyReleased) { return .release }
             return .ignore
@@ -65,6 +66,7 @@ final class GlobalHotkeyManager: GlobalShortcutRegistering {
     var onPress: (() -> Void)?
     var onRelease: (() -> Void)?
     var onToggle: (() -> Void)?
+    var onLockHandsFree: (() -> Void)?
     var onPasteLast: (() -> Void)?
     var onEscape: (() -> Bool)?
 
@@ -75,13 +77,17 @@ final class GlobalHotkeyManager: GlobalShortcutRegistering {
 
     private var eventHandlerRef: EventHandlerRef?
     private var registrations: [GlobalShortcutAction: Registration] = [:]
-    private var globalEscapeMonitor: Any?
-    private var localEscapeMonitor: Any?
-    private var dictationMode: DictationMode = .pushToTalk
+    private var desiredDictationShortcut: KeyboardShortcut?
+    private var globalEventMonitor: Any?
+    private var localEventMonitor: Any?
+    private var dictationTrigger: DictationTrigger = .fnKey
+    private var dictationMode: DictationMode = .hybrid
+    private var fnDetector = FnKeyGestureDetector()
+    private var shortcutDetector = FnKeyGestureDetector()
 
     init() {
         installCarbonEventHandler()
-        installEscapeMonitors()
+        installEventMonitors()
     }
 
     deinit {
@@ -89,28 +95,75 @@ final class GlobalHotkeyManager: GlobalShortcutRegistering {
             UnregisterEventHotKey(registration.reference)
         }
         if let eventHandlerRef { RemoveEventHandler(eventHandlerRef) }
-        if let globalEscapeMonitor { NSEvent.removeMonitor(globalEscapeMonitor) }
-        if let localEscapeMonitor { NSEvent.removeMonitor(localEscapeMonitor) }
+        if let globalEventMonitor { NSEvent.removeMonitor(globalEventMonitor) }
+        if let localEventMonitor { NSEvent.removeMonitor(localEventMonitor) }
+    }
+
+    func setDictationTrigger(_ trigger: DictationTrigger) {
+        guard dictationTrigger != trigger else { return }
+        dictationTrigger = trigger
+        fnDetector.reset()
+        shortcutDetector.reset()
+
+        switch trigger {
+        case .fnKey:
+            if let existing = registrations.removeValue(forKey: .dictation) {
+                desiredDictationShortcut = existing.shortcut
+                UnregisterEventHotKey(existing.reference)
+            }
+        case .customShortcut:
+            if registrations[.dictation] == nil, let shortcut = desiredDictationShortcut {
+                do {
+                    registrations[.dictation] = try makeRegistration(shortcut, for: .dictation)
+                } catch {
+                    QuillLogger.app.error("Unable to activate custom dictation shortcut: \(error.localizedDescription)")
+                }
+            }
+        }
     }
 
     func setDictationMode(_ mode: DictationMode) {
         dictationMode = mode
+        fnDetector.reset()
+        shortcutDetector.reset()
+    }
+
+    func resetGestureState() {
+        fnDetector.reset()
+        shortcutDetector.reset()
     }
 
     func register(_ shortcut: KeyboardShortcut, for action: GlobalShortcutAction) throws {
         guard shortcut.isValid else {
             throw GlobalHotkeyRegistrationError.unavailable(OSStatus(paramErr))
         }
-        if registrations.contains(where: { $0.key != action && $0.value.shortcut == shortcut }) {
+        let otherAction: GlobalShortcutAction = action == .dictation ? .pasteLast : .dictation
+        let otherShortcut = registrations[otherAction]?.shortcut
+            ?? (otherAction == .dictation ? desiredDictationShortcut : nil)
+        if otherShortcut == shortcut {
             throw GlobalHotkeyRegistrationError.duplicate
         }
+
+        if action == .dictation && dictationTrigger == .fnKey {
+            if desiredDictationShortcut == shortcut { return }
+            // Verify availability with Carbon without holding the key grab while fn trigger is active.
+            let probe = try makeRegistration(shortcut, for: .dictation)
+            UnregisterEventHotKey(probe.reference)
+            desiredDictationShortcut = shortcut
+            return
+        }
+
         if registrations[action]?.shortcut == shortcut { return }
 
         let previous = registrations.removeValue(forKey: action)
         if let previous { UnregisterEventHotKey(previous.reference) }
 
         do {
-            registrations[action] = try makeRegistration(shortcut, for: action)
+            let registration = try makeRegistration(shortcut, for: action)
+            registrations[action] = registration
+            if action == .dictation {
+                desiredDictationShortcut = shortcut
+            }
         } catch {
             if let previous {
                 do {
@@ -168,7 +221,11 @@ final class GlobalHotkeyManager: GlobalShortcutRegistering {
             guard status == noErr, let action = GlobalShortcutAction(rawValue: hotKeyID.id) else {
                 return OSStatus(eventNotHandledErr)
             }
-            Task { @MainActor in manager.handleHotkeyEvent(kind: kind, action: action) }
+            // Dispatch via DispatchQueue.main.async (never Task { @MainActor })
+            // to avoid macOS 27 SerialExecutor.isMainExecutor crashes from Carbon callbacks.
+            DispatchQueue.main.async {
+                manager.handleHotkeyEvent(kind: kind, action: action)
+            }
             return noErr
         }
 
@@ -183,6 +240,25 @@ final class GlobalHotkeyManager: GlobalShortcutRegistering {
     }
 
     private func handleHotkeyEvent(kind: UInt32, action: GlobalShortcutAction) {
+        if action == .pasteLast {
+            if kind == UInt32(kEventHotKeyPressed) {
+                onPasteLast?()
+            }
+            return
+        }
+
+        guard dictationTrigger == .customShortcut else { return }
+
+        if dictationMode == .hybrid {
+            let now = ProcessInfo.processInfo.systemUptime
+            if kind == UInt32(kEventHotKeyPressed) {
+                dispatchGestureOutput(shortcutDetector.handleFnChanged(isPressed: true, mode: .hybrid, now: now))
+            } else if kind == UInt32(kEventHotKeyReleased) {
+                dispatchGestureOutput(shortcutDetector.handleFnChanged(isPressed: false, mode: .hybrid, now: now))
+            }
+            return
+        }
+
         switch GlobalHotkeyAction.resolve(eventKind: kind, shortcutAction: action, mode: dictationMode) {
         case .press: onPress?()
         case .release: onRelease?()
@@ -192,13 +268,93 @@ final class GlobalHotkeyManager: GlobalShortcutRegistering {
         }
     }
 
-    private func installEscapeMonitors() {
-        globalEscapeMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == UInt16(kVK_Escape) else { return }
-            Task { @MainActor in _ = self?.handleEscape(event) }
+    private func installEventMonitors() {
+        let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown]
+
+        globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            let eventType = event.type
+            let keyCode = event.keyCode
+            let modifierFlags = event.modifierFlags
+            let timestamp = event.timestamp
+            // Always bridge global monitor callbacks onto main queue via DispatchQueue.main.async.
+            DispatchQueue.main.async {
+                self?.handleMonitoredEvent(
+                    type: eventType,
+                    keyCode: keyCode,
+                    modifierFlags: modifierFlags,
+                    timestamp: timestamp,
+                    rawEvent: event
+                )
+            }
         }
-        localEscapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.handleEscape(event) == true ? nil : event
+
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .keyDown && event.keyCode == UInt16(kVK_Escape) {
+                return self.handleEscape(event) ? nil : event
+            }
+            self.handleMonitoredEvent(
+                type: event.type,
+                keyCode: event.keyCode,
+                modifierFlags: event.modifierFlags,
+                timestamp: event.timestamp,
+                rawEvent: event
+            )
+            return event
+        }
+    }
+
+    private func handleMonitoredEvent(
+        type: NSEvent.EventType,
+        keyCode: UInt16,
+        modifierFlags: NSEvent.ModifierFlags,
+        timestamp: TimeInterval,
+        rawEvent: NSEvent
+    ) {
+        if type == .keyDown {
+            if keyCode == UInt16(kVK_Escape) {
+                _ = handleEscape(rawEvent)
+                return
+            }
+            if dictationTrigger == .fnKey, fnDetector.isFnPressed {
+                dispatchGestureOutput(fnDetector.handleOtherKeyDown())
+            }
+            return
+        }
+
+        guard type == .flagsChanged, dictationTrigger == .fnKey else { return }
+
+        let otherModifiers = modifierFlags.intersection([.command, .option, .control, .shift])
+        let hasFunctionFlag = modifierFlags.contains(.function)
+
+        if hasFunctionFlag && !otherModifiers.isEmpty {
+            if fnDetector.isFnPressed {
+                dispatchGestureOutput(fnDetector.handleOtherKeyDown())
+            }
+            return
+        }
+
+        let now = timestamp > 0 ? timestamp : ProcessInfo.processInfo.systemUptime
+        let output = fnDetector.handleFnChanged(isPressed: hasFunctionFlag, mode: dictationMode, now: now)
+        dispatchGestureOutput(output)
+    }
+
+    private func dispatchGestureOutput(_ output: FnGestureOutput) {
+        switch output {
+        case .startPushToTalk:
+            onPress?()
+        case .stopDictation:
+            onRelease?()
+        case .lockHandsFree:
+            if let onLockHandsFree {
+                onLockHandsFree()
+            } else {
+                onToggle?()
+            }
+        case .cancelDictation:
+            _ = onEscape?()
+        case .none:
+            break
         }
     }
 
@@ -206,9 +362,13 @@ final class GlobalHotkeyManager: GlobalShortcutRegistering {
         guard GlobalHotkeyAction.isEscapeCancellation(
             event,
             mode: dictationMode,
-            dictationShortcut: registrations[.dictation]?.shortcut
+            dictationShortcut: registrations[.dictation]?.shortcut ?? desiredDictationShortcut
         ) else { return false }
-        return onEscape?() ?? false
+        let cancelled = onEscape?() ?? false
+        if cancelled {
+            resetGestureState()
+        }
+        return cancelled
     }
 }
 

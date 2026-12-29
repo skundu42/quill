@@ -8,6 +8,8 @@
 build/
 dist/
 DerivedData/
+Vendor/tinyasr/target/
+Vendor/tinyasr/build/
 *.app
 *.dSYM
 *.dSYM.zip

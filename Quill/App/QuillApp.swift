@@ -3,7 +3,6 @@ import SwiftUI
 @main
 struct QuillApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @ObservedObject private var updateChecker = UpdateChecker.shared
 
     var body: some Scene {
         Settings {
@@ -27,9 +26,8 @@ struct QuillApp: App {
 
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") {
-                    updateChecker.checkManually()
+                    appDelegate.checkForUpdatesFromMenu()
                 }
-                .disabled(!updateChecker.canCheckForUpdates)
             }
         }
     }

@@ -66,9 +66,20 @@ jobs:
           : "${APPLE_TEAM_ID:?Missing APPLE_TEAM_ID}"
           : "${SPARKLE_ED_PRIVATE_KEY:?Missing SPARKLE_ED_PRIVATE_KEY}"
 
-      - name: Install XcodeGen
+      - name: Install XcodeGen and Rust targets
         if: steps.release.outputs.needs_build == 'true'
-        run: brew install xcodegen
+        run: |
+          brew install xcodegen
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Build universal TinyASR library
+        if: steps.release.outputs.needs_build == 'true'
+        run: ./scripts/build-tinyasr.sh --universal
 
       - name: Import Developer ID certificate
         if: steps.release.outputs.needs_build == 'true'
