@@ -161,6 +161,43 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertTrue(context.history.records.isEmpty)
     }
 
+    func testLiveDetectedLanguageUpdatesBadgeAndResetsStaleLanguageOnStart() async throws {
+        let sessionStarted = expectation(description: "TinyASR session started")
+        let partialDelivered = expectation(description: "partial with detected language delivered")
+        let dictationEnded = expectation(description: "dictation ended")
+
+        let mockSession = MockTinyASRSession(
+            streamEvents: [
+                .partial(committed: "", open: "नमस्ते", tail: "", detectedLanguage: "hi"),
+            ],
+            finalResult: ("नमस्ते दुनिया", "hi"),
+            onPush: { _ in partialDelivered.fulfill() }
+        )
+        let transcriber = MockTinyASRTranscriber(session: mockSession) {
+            sessionStarted.fulfill()
+        }
+        let context = try makeContext(transcriber: transcriber)
+        defer { context.cleanup() }
+
+        // Simulate stale detected language from a prior English dictation.
+        AppState.shared.lastDetectedLanguage = "en"
+        context.preferences.languageCode = ""
+        context.controller.onDictationEnded = { dictationEnded.fulfill() }
+
+        context.controller.start(handsFree: false)
+        XCTAssertEqual(AppState.shared.lastDetectedLanguage, "", "Starting a new session should clear stale language badge")
+        await fulfillment(of: [sessionStarted], timeout: 2)
+
+        context.audio.emitChunk([Float](repeating: 0.15, count: 1_600))
+        await fulfillment(of: [partialDelivered], timeout: 2)
+        await waitUntil { AppState.shared.lastDetectedLanguage == "hi" }
+        XCTAssertEqual(AppState.shared.lastDetectedLanguage, "hi")
+
+        context.controller.stop()
+        await fulfillment(of: [dictationEnded], timeout: 2)
+        XCTAssertEqual(AppState.shared.lastDetectedLanguage, "hi")
+    }
+
     func testCancelCancelsActiveSessionStopsRecorderAndReturnsToIdle() async throws {
         let sessionStarted = expectation(description: "TinyASR session started")
         let sessionCancelled = expectation(description: "TinyASR session cancelled")

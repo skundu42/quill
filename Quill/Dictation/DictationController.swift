@@ -108,6 +108,7 @@ final class DictationController {
         }
 
         state.resetTranscript()
+        state.lastDetectedLanguage = ""
         state.isHandsFreeLocked = handsFree
         state.phase = .listening
         dictationStartUptime = ProcessInfo.processInfo.systemUptime
@@ -346,16 +347,22 @@ final class DictationController {
               state.phase == .listening || state.phase == .finalizing else { return }
 
         switch event {
-        case .partial(let committed, let open, let tail):
+        case .partial(let committed, let open, let tail, let detectedLanguage):
             state.committedTranscript = committed
             let liveTail = [open, tail]
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
                 .joined(separator: " ")
             state.interimTranscript = liveTail
-        case .committed(let text):
+            if let detectedLanguage, !detectedLanguage.isEmpty {
+                state.lastDetectedLanguage = detectedLanguage
+            }
+        case .committed(let text, let detectedLanguage):
             state.committedTranscript = text
             state.interimTranscript = ""
+            if let detectedLanguage, !detectedLanguage.isEmpty {
+                state.lastDetectedLanguage = detectedLanguage
+            }
         case .final(let text, let detectedLanguage):
             state.committedTranscript = text
             state.interimTranscript = ""

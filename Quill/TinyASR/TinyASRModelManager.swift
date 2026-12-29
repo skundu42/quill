@@ -196,6 +196,10 @@ final class TinyASRModelManager: ObservableObject {
         fileManager.fileExists(atPath: vadURL.path) && !installedPackIDs.isEmpty
     }
 
+    var hasLIDModel: Bool {
+        fileManager.fileExists(atPath: lidURL.path)
+    }
+
     var isDownloading: Bool {
         !activeDownloads.isEmpty
     }
@@ -251,6 +255,13 @@ final class TinyASRModelManager: ObservableObject {
 
     func downloadDefaultSetup() async {
         await downloadPack(TinyASRCatalog.defaultPackID)
+    }
+
+    func ensureCoreAssetsInstalled() async {
+        let targetPackID = installedPackIDs.contains(TinyASRCatalog.defaultPackID)
+            ? TinyASRCatalog.defaultPackID
+            : (installedPackIDs.sorted().first ?? TinyASRCatalog.defaultPackID)
+        await downloadPack(targetPackID)
     }
 
     func downloadPack(_ packID: String) async {
