@@ -1,7 +1,7 @@
 import { ImageResponse } from "next/og";
 
 export const dynamic = "force-static";
-export const alt = "Quill, intelligent real-time dictation for macOS";
+export const alt = "Quill 2.0 — 100% offline voice typing for macOS powered by Telegram TinyASR";
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
@@ -61,36 +61,61 @@ export default function OpenGraphImage() {
               }}
             >
               <svg width="48" height="48" viewBox="0 0 64 64">
-                <path d="M45.8 14.4c-10.6 2.3-18.3 7.5-23.1 15.5-3 5-4.3 10.3-4 15.9l7.8-8.2 5.5-.3-4.1-2.2 5.7-6.1 5.7-.2-4.2-2.4c3.6-3.8 7.6-7.8 10.7-12Z" fill="#ddffc5" />
-                <path d="M17 50c5.8-9.1 12.4-17.1 20-24" fill="none" stroke="#fff" strokeWidth="2.5" strokeLinecap="round" />
+                <path
+                  d="M45.8 14.4c-10.6 2.3-18.3 7.5-23.1 15.5-3 5-4.3 10.3-4 15.9l7.8-8.2 5.5-.3-4.1-2.2 5.7-6.1 5.7-.2-4.2-2.4c3.6-3.8 7.6-7.8 10.7-12Z"
+                  fill="#ddffc5"
+                />
+                <path
+                  d="M17 50c5.8-9.1 12.4-17.1 20-24"
+                  fill="none"
+                  stroke="#fff"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                />
               </svg>
             </div>
             <div style={{ display: "flex", marginLeft: 18, fontSize: 34, fontWeight: 700, letterSpacing: -1 }}>
-              Quill
+              Quill 2.0
             </div>
             <div
               style={{
                 display: "flex",
                 marginLeft: "auto",
-                padding: "10px 17px",
-                border: "1px solid rgba(202,255,112,.6)",
-                borderRadius: 999,
-                background: "rgba(202,255,112,.12)",
                 color: "#ddffc5",
                 fontSize: 18,
                 fontWeight: 700,
+                letterSpacing: 1.5,
+                textTransform: "uppercase",
               }}
             >
-              Free and open source
+              100% ON-DEVICE · APACHE 2.0
             </div>
           </div>
 
-          <div style={{ display: "flex", flexDirection: "column", marginTop: 76 }}>
-            <div style={{ display: "flex", color: "white", fontSize: 76, fontWeight: 700, letterSpacing: -4, lineHeight: 0.94 }}>
-              Intelligent
+          <div style={{ display: "flex", flexDirection: "column", marginTop: 72 }}>
+            <div
+              style={{
+                display: "flex",
+                color: "white",
+                fontSize: 78,
+                fontWeight: 700,
+                letterSpacing: -4,
+                lineHeight: 0.94,
+              }}
+            >
+              Speak freely.
             </div>
-            <div style={{ display: "flex", color: "#caff70", fontSize: 76, fontWeight: 700, letterSpacing: -4, lineHeight: 0.94 }}>
-              real-time dictation.
+            <div
+              style={{
+                display: "flex",
+                color: "#caff70",
+                fontSize: 78,
+                fontWeight: 700,
+                letterSpacing: -4,
+                lineHeight: 0.94,
+              }}
+            >
+              Type offline.
             </div>
           </div>
 
@@ -99,16 +124,16 @@ export default function OpenGraphImage() {
               display: "flex",
               alignItems: "center",
               marginTop: "auto",
-              color: "rgba(255,255,255,.82)",
+              color: "rgba(255,255,255,.88)",
               fontSize: 21,
               fontWeight: 600,
             }}
           >
-            Voice typing for macOS
+            Powered by Telegram TinyASR
             <span style={{ display: "flex", margin: "0 14px", color: "#caff70" }}>•</span>
-            Works wherever your cursor is
+            75 languages
             <span style={{ display: "flex", margin: "0 14px", color: "#caff70" }}>•</span>
-            Powered by Gemini
+            155× realtime on Apple Silicon
           </div>
         </div>
       </div>

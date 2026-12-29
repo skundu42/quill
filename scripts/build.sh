@@ -19,6 +19,7 @@ if [ -z "$SIGNING_IDENTITY" ]; then
 fi
 
 cd "$ROOT_DIR"
+./scripts/build-tinyasr.sh --universal
 xcodegen generate
 xcodebuild \
   -project Quill.xcodeproj \

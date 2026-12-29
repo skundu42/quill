@@ -1,7 +1,76 @@
-import Image from "next/image";
 import { SiteFooter, SiteHeader } from "@/components/SiteChrome";
 import { VoiceDemo } from "@/components/VoiceDemo";
 import { latestDmgUrl, siteConfig } from "@/app/site";
+
+const indianLanguages = [
+  "Hindi / Hinglish",
+  "Marathi",
+  "Tamil",
+  "Telugu",
+  "Kannada",
+  "Malayalam",
+  "Bengali",
+  "Gujarati",
+  "Punjabi",
+  "Urdu",
+  "Nepali",
+] as const;
+
+const globalLanguages = [
+  "English",
+  "Spanish",
+  "French",
+  "German",
+  "Mandarin Chinese",
+  "Japanese",
+  "Korean",
+  "Arabic",
+  "Russian",
+  "Portuguese",
+  "Italian",
+  "Dutch",
+  "Turkish",
+  "Polish",
+  "Vietnamese",
+  "Indonesian",
+  "Thai",
+  "+ 47 more offline",
+] as const;
+
+const featureCards = [
+  {
+    index: "01",
+    eyebrow: "App-Aware Personas",
+    title: "The right tone for every window.",
+    description:
+      "Quill reads your active macOS app context and adapts formatting automatically—Casual in Messages and WhatsApp, Clean in Slack, Formal in Mail, and Developer syntax in Cursor, Xcode, and Terminal.",
+    meta: "Messages · Slack · Mail · Cursor · Xcode · Terminal",
+  },
+  {
+    index: "02",
+    eyebrow: "Personal Dictionary",
+    title: "Teach names and jargon once.",
+    description:
+      "Add teammates, frameworks, acronyms, and local places. Your vocabulary biases Telegram TinyASR directly on-device so technical terms land spelled right on the first try.",
+    meta: "On-device biasing · Zero cloud sync required",
+  },
+  {
+    index: "03",
+    eyebrow: "Spoken Snippets",
+    title: "Expand short phrases anywhere.",
+    description:
+      "Say “my calendar link”, “staging URL”, or “standup template” and watch Quill expand full text blocks, links, or replies straight into your active cursor.",
+    meta: "Custom voice macros · Works in every Mac app",
+  },
+  {
+    index: "04",
+    eyebrow: "Local History & Private Mode",
+    title: "Insights when you want them. Silence when you don’t.",
+    description:
+      "Browse searchable on-device history with WPM, daily streak, and time-saved insights—or flip one-click Private Mode so zero transcript history is ever saved.",
+    meta: "100% local SQLite · One-click Private Mode",
+  },
+] as const;
 
 const structuredData = {
   "@context": "https://schema.org",
@@ -17,12 +86,12 @@ const structuredData = {
     {
       "@type": "SoftwareApplication",
       "@id": `${siteConfig.url}/#software`,
-      name: siteConfig.name,
+      name: "Quill 2.0",
       url: siteConfig.url,
       description: siteConfig.description,
       applicationCategory: "ProductivityApplication",
-      applicationSubCategory: "Voice typing and dictation",
-      operatingSystem: "macOS 14 or later",
+      applicationSubCategory: "Offline voice typing and dictation",
+      operatingSystem: "macOS 14 or later (Apple Silicon and Intel)",
       isAccessibleForFree: true,
       downloadUrl: latestDmgUrl,
       codeRepository: siteConfig.repositoryUrl,
@@ -38,11 +107,14 @@ const structuredData = {
         priceCurrency: "USD",
       },
       featureList: [
-        "System-wide voice typing",
-        "Gemini-powered smart transcription",
-        "Automatic language detection",
-        "Local usage statistics",
-        "Open-source macOS application",
+        "100% offline speech recognition powered by Telegram TinyASR",
+        "75 offline languages with TinyLID 78-language auto-detection",
+        "Live Streaming Flow Bar with full-context second pass",
+        "Hold fn or double-tap fn for hands-free dictation",
+        "App-Aware Personas for Slack, Mail, Messages, and Developer tools",
+        "On-device Personal Dictionary and Spoken Snippets",
+        "Searchable local history with WPM insights and one-click Private Mode",
+        "Free and open-source under Apache 2.0",
       ],
     },
   ],
@@ -64,33 +136,16 @@ export default function HomePage() {
       <main id="main">
         <section className="hero shell" id="top">
           <div className="hero-copy">
-            <div className="hero-meta">
-              <span className="hero-badge open-source-badge">
-                <span className="open-source-mark" aria-hidden="true">
-                  &lt;/&gt;
-                </span>
-                Fully open source
-              </span>
-              <span className="hero-badge gemini-badge">
-                <Image
-                  className="gemini-mark"
-                  src="/brand/gemini-spark.png"
-                  alt=""
-                  width={18}
-                  height={18}
-                  aria-hidden="true"
-                />
-                Powered by Gemini
-              </span>
-            </div>
+            <p className="eyebrow hero-eyebrow">
+              Quill 2.0 · Powered by Telegram TinyASR · 100% On-Device · Apache 2.0
+            </p>
             <h1>
-              Intelligent
+              Speak freely.
               <br />
-              {" "}
-              <span>realtime dictation.</span>
+              <span>Type offline.</span>
             </h1>
             <p className="hero-intro">
-              Hold one shortcut, speak naturally, and Quill puts polished text wherever your cursor is. No window. No copy and paste.
+              Hold <kbd>fn</kbd>, speak naturally in 75 languages, and let Quill place clean, app-styled text wherever your cursor is. Zero cloud. Zero accounts. Zero subscriptions.
             </p>
           </div>
 
@@ -102,50 +157,52 @@ export default function HomePage() {
             <p className="eyebrow">One gesture, everywhere</p>
             <h2>Stay in the flow.</h2>
             <p>
-              Quill is designed as a system capability, not another destination. Your hands and attention never leave the app you’re using.
+              Quill feels like a native macOS capability, not another window to manage. Hold <kbd>fn</kbd> for quick replies, double-tap <kbd>fn</kbd> for hands-free paragraphs, or bind your own shortcut like <kbd>⌥ Space</kbd>.
             </p>
           </div>
 
           <div className="workflow-board">
             <div className="workflow-step">
-              <span className="step-index">Shortcut down</span>
+              <span className="step-index">01 · Trigger</span>
               <div className="keycap-group" aria-hidden="true">
+                <kbd>fn</kbd>
+                <span className="keycap-sep">or</span>
                 <kbd>⌥</kbd>
                 <kbd>Space</kbd>
               </div>
-              <h3>Hold</h3>
-              <p>Recording starts in under 150 milliseconds.</p>
+              <h3>Hold or double-tap</h3>
+              <p>Built-in Silero VAD catches your first syllable immediately. Press Esc anytime to cancel.</p>
             </div>
             <div className="flow-connector" aria-hidden="true">
               <span />
             </div>
             <div className="workflow-step is-signal">
-              <span className="step-index">While held</span>
+              <span className="step-index">02 · Live Flow Bar</span>
               <div className="mini-wave" aria-hidden="true">
                 {Array.from({ length: 7 }, (_, index) => (
                   <i key={index} />
                 ))}
               </div>
-              <h3>Speak</h3>
-              <p>Talk naturally, even with pauses and corrections.</p>
+              <h3>Speak naturally</h3>
+              <p>A draggable floating pill shows live waveform, streaming text preview, and active language detection.</p>
             </div>
             <div className="flow-connector" aria-hidden="true">
               <span />
             </div>
             <div className="workflow-step">
-              <span className="step-index">Shortcut up</span>
+              <span className="step-index">03 · Second pass</span>
               <div className="insert-preview" aria-hidden="true">
-                Thursday at 3 PM.<b />
+                Thursday at 3:00 PM.<b />
               </div>
-              <h3>Done</h3>
-              <p>Polished text lands at your active cursor.</p>
+              <h3>Release &amp; insert</h3>
+              <p>TinyASR runs a full-context second pass locally, applies your app persona, and inserts at cursor.</p>
             </div>
           </div>
         </section>
 
-        <section className="smart-section shell section">
+        <section className="smart-section shell section" id="rewrite">
           <div className="section-heading compact">
-            <p className="eyebrow">Smart transcription</p>
+            <p className="eyebrow">Local cleanup · Zero cloud</p>
             <h2>
               Speak messily.
               <br />
@@ -155,8 +212,10 @@ export default function HomePage() {
 
           <div className="rewrite-demo">
             <div className="rewrite-row raw-row">
-              <span className="rewrite-label">You say</span>
-              <p>“So, um, can you send that to John? Actually, wait, send it to Alex tomorrow morning.”</p>
+              <span className="rewrite-label">You say aloud</span>
+              <p>
+                “So, um, let’s ship the beta on Friday, no wait, Thursday morning. Bullet one, verify TinyASR packs. Bullet two, update release notes.”
+              </p>
             </div>
             <div className="rewrite-arrow" aria-hidden="true">
               <span />
@@ -165,22 +224,125 @@ export default function HomePage() {
               </svg>
             </div>
             <div className="rewrite-row clean-row">
-              <span className="rewrite-label">Quill types</span>
-              <p>Can you send that to Alex tomorrow morning?</p>
+              <span className="rewrite-label">Quill types locally</span>
+              <p>
+                Let’s ship the beta on Thursday morning:
+                <br />• Verify TinyASR packs
+                <br />• Update release notes
+              </p>
               <span className="text-cursor" aria-hidden="true" />
             </div>
           </div>
 
-          <div className="capability-ticker" aria-label="Smart transcription capabilities">
+          <div className="capability-ticker" aria-label="On-device cleanup capabilities">
             <span>Removes filler words</span>
             <i />
-            <span>Understands corrections</span>
+            <span>Backtracks self-corrections</span>
             <i />
-            <span>Adds punctuation</span>
+            <span>Spoken punctuation &amp; lists</span>
             <i />
-            <span>Formats dates &amp; numbers</span>
+            <span>TinyPar auto-paragraphing</span>
             <i />
-            <span>Supports 85+ languages</span>
+            <span>Full-context 2nd pass</span>
+          </div>
+        </section>
+
+        <section className="features-section shell section" id="features">
+          <div className="section-heading">
+            <p className="eyebrow">Crafted for daily writing</p>
+            <h2>Adapts to your apps and vocabulary.</h2>
+            <p>
+              Every feature runs locally on your Mac with zero network hops—combining instant voice capture with thoughtful formatting, personal vocabulary, and optional insights.
+            </p>
+          </div>
+
+          <div className="feature-grid">
+            {featureCards.map((card) => (
+              <article className="feature-card" key={card.index}>
+                <div className="feature-card-top">
+                  <span className="feature-index">{card.index}</span>
+                  <span className="feature-eyebrow">{card.eyebrow}</span>
+                </div>
+                <h3>{card.title}</h3>
+                <p>{card.description}</p>
+                <span className="feature-meta">{card.meta}</span>
+              </article>
+            ))}
+          </div>
+        </section>
+
+        <section className="languages-section shell section" id="languages">
+          <div className="section-heading">
+            <p className="eyebrow">Telegram TinyASR Engine</p>
+            <h2>
+              75 languages.
+              <br />
+              ~33 MB per pack.
+            </h2>
+            <p>
+              Powered exclusively by Apache 2.0 quantized INT4 Zipformer models from Telegram TinyASR. Download only the languages you speak once—then dictate offline at 155× real-time speed on Apple Silicon.
+            </p>
+          </div>
+
+          <div className="specs-strip" aria-label="Telegram TinyASR performance specifications">
+            <div className="spec-tile is-accent">
+              <strong>155×</strong>
+              <span>faster than real time on Apple Silicon</span>
+            </div>
+            <div className="spec-tile">
+              <strong>30–38 MiB</strong>
+              <span>quantized INT4 Zipformer per language pack</span>
+            </div>
+            <div className="spec-tile">
+              <strong>75 / 78</strong>
+              <span>offline ASR languages &amp; TinyLID auto-detect</span>
+            </div>
+            <div className="spec-tile">
+              <strong>Apache 2.0</strong>
+              <span>open-source weights, Rust core, native Swift UI</span>
+            </div>
+          </div>
+
+          <div className="engine-pipeline" aria-label="On-device TinyASR processing stages">
+            <div className="pipeline-item">
+              <strong>Silero VAD</strong>
+              <span>Instant voice activity detection &amp; clean pauses</span>
+            </div>
+            <div className="pipeline-item">
+              <strong>TinyLID</strong>
+              <span>78-language automatic detection on-device</span>
+            </div>
+            <div className="pipeline-item">
+              <strong>Dual-Pass Zipformer</strong>
+              <span>Live streaming preview + full-context second pass</span>
+            </div>
+            <div className="pipeline-item">
+              <strong>TinyPar</strong>
+              <span>Automatic paragraph breaks for longer thoughts</span>
+            </div>
+          </div>
+
+          <div className="language-showcase">
+            <div className="language-group">
+              <span className="language-group-label">Indian &amp; South Asian languages (including Hinglish)</span>
+              <div className="language-pills">
+                {indianLanguages.map((lang) => (
+                  <span className="lang-pill is-highlight" key={lang}>
+                    {lang}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div className="language-group">
+              <span className="language-group-label">Global languages</span>
+              <div className="language-pills">
+                {globalLanguages.map((lang) => (
+                  <span className="lang-pill" key={lang}>
+                    {lang}
+                  </span>
+                ))}
+              </div>
+            </div>
           </div>
         </section>
 
@@ -191,7 +353,7 @@ export default function HomePage() {
                 <rect x="11" y="4" width="10" height="17" rx="5" />
                 <path d="M7 16a9 9 0 0 0 18 0M16 25v4M11 29h10" />
               </svg>
-              <span>Microphone</span>
+              <span>Mac Mic</span>
             </div>
             <div className="data-line">
               <i />
@@ -199,40 +361,40 @@ export default function HomePage() {
               <i />
             </div>
             <div className="privacy-node memory-node">
-              <span className="memory-glyph">00</span>
-              <span>Memory only</span>
+              <span className="memory-glyph">INT4</span>
+              <span>TinyASR Local</span>
             </div>
-            <div className="data-line reverse">
+            <div className="data-line">
               <i />
               <i />
               <i />
             </div>
-            <div className="privacy-node trash-node">
+            <div className="privacy-node cursor-node">
               <svg viewBox="0 0 32 32">
-                <path d="M9 10h14l-1 18H10L9 10ZM7 7h18M12 7l1-3h6l1 3M13 14v9M19 14v9" />
+                <path d="M7 8h18M7 16h12M7 24h8M23 15v10M21 15h4M21 25h4" />
               </svg>
-              <span>Deleted</span>
+              <span>At Cursor</span>
             </div>
           </div>
 
           <div className="privacy-copy">
-            <p className="eyebrow">Private by default</p>
-            <h2>Your voice leaves no footprint.</h2>
+            <p className="eyebrow">100% On-Device &amp; Offline</p>
+            <h2>Your voice never leaves your Mac.</h2>
             <p>
-              Audio is streamed from memory directly to Gemini for transcription, then discarded. Quill stores no recordings or transcript history.
+              Every millisecond of speech recognition, language detection, punctuation, and cleanup runs natively on Apple Silicon or Intel Macs. Works in airplane mode, with zero accounts, zero telemetry, and one-click Private Mode if you prefer zero saved history.
             </p>
             <div className="privacy-facts">
               <div>
+                <strong>0 B</strong>
+                <span>audio sent to cloud</span>
+              </div>
+              <div>
                 <strong>0</strong>
-                <span>audio retained</span>
+                <span>accounts or fees</span>
               </div>
               <div>
-                <strong>BYOK</strong>
-                <span>your Gemini key</span>
-              </div>
-              <div>
-                <strong>Local</strong>
-                <span>owner-only key file</span>
+                <strong>macOS 14+</strong>
+                <span>Apple Silicon &amp; Intel</span>
               </div>
             </div>
           </div>
@@ -241,19 +403,19 @@ export default function HomePage() {
         <section className="open-source-section shell section" id="open-source">
           <div className="source-card">
             <div className="source-copy">
-              <p className="eyebrow">Open source, by design</p>
+              <p className="eyebrow">Open source, end to end</p>
               <h2>
-                Your keyboard.
+                Your voice.
                 <br />
-                Your key.
+                Your models.
                 <br />
                 Your code.
               </h2>
               <p>
-                Inspect it, extend it, or run your own fork. Quill’s macOS client is open source under the Apache 2.0 license with no backend required.
+                Inspect every line from the Swift macOS app to the Rust Telegram TinyASR bridge. Both Quill and TinyASR are licensed under Apache 2.0 with zero proprietary backend.
               </p>
             </div>
-            <div className="source-terminal" aria-label="Terminal setup example">
+            <div className="source-terminal" aria-label="Terminal build instructions">
               <div className="terminal-bar">
                 <i />
                 <i />
@@ -263,8 +425,9 @@ export default function HomePage() {
               <pre>
                 <code>
                   <span className="prompt">$</span> git clone https://github.com/skundu42/quill.git{"\n"}
-                  <span className="prompt">$</span> cd quill &amp;&amp; xcodegen generate{"\n\n"}
-                  <span className="success">✓</span> Quill.xcodeproj is ready.
+                  <span className="prompt">$</span> cd quill &amp;&amp; ./scripts/build-tinyasr.sh{"\n"}
+                  <span className="prompt">$</span> xcodegen generate{"\n\n"}
+                  <span className="success">✓</span> Quill 2.0 is ready to run locally (macOS 14+).
                 </code>
               </pre>
             </div>
@@ -273,15 +436,19 @@ export default function HomePage() {
 
         <section className="final-cta shell section">
           <div>
-            <p className="eyebrow">Less typing. More thinking.</p>
+            <p className="eyebrow">Less typing. Zero cloud.</p>
             <h2>
               Give your keyboard
               <br />a quiet day off.
             </h2>
           </div>
-          <a className="download-button" href={latestDmgUrl} aria-label="Download the latest Quill DMG from GitHub">
+          <a
+            className="download-button"
+            href={latestDmgUrl}
+            aria-label="Download the latest Quill 2.0 DMG from GitHub"
+          >
             <span>
-              <small>Free &amp; open source</small>Get Quill for macOS
+              <small>Free · Apache 2.0 · macOS 14+</small>Get Quill 2.0 for macOS
             </span>
             <span className="download-arrow" aria-hidden="true">
               ↓

@@ -2,27 +2,21 @@ import AppKit
 import Carbon
 import Foundation
 
-enum TranscriptionProvider: String, CaseIterable, Identifiable {
-    case bark
-    case gemini
-
-    var id: String { rawValue }
-    var title: String { self == .bark ? "Underdog Bark 3.0" : "Gemini" }
-}
-
 enum DictationPhase: Equatable {
     case idle
     case listening
     case finalizing
     case inserting
+    case inserted(String)
     case error(String)
 
     var title: String {
         switch self {
         case .idle: "Ready"
         case .listening: "Listening"
-        case .finalizing: "Transcribing"
+        case .finalizing: "Refining"
         case .inserting: "Inserting"
+        case .inserted: "Inserted"
         case .error(let message): message
         }
     }
@@ -30,33 +24,370 @@ enum DictationPhase: Equatable {
     var isActive: Bool {
         switch self {
         case .listening, .finalizing, .inserting: true
-        case .idle, .error: false
+        case .idle, .inserted, .error: false
         }
     }
 }
 
-enum TranscriptionMode: String, CaseIterable, Identifiable {
-    case smart = "SMART"
-    case verbatim = "VERBATIM"
+enum DictationTrigger: String, CaseIterable, Identifiable, Codable {
+    case fnKey
+    case customShortcut
 
     var id: String { rawValue }
-    var title: String { self == .smart ? "Smart" : "Verbatim" }
+
+    var title: String {
+        switch self {
+        case .fnKey: "fn (Globe) key"
+        case .customShortcut: "Custom shortcut"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .fnKey: "Hold fn to speak, double-tap fn for hands-free"
+        case .customShortcut: "Use your own modifier + key combination"
+        }
+    }
 }
 
-enum InsertionMode: String, CaseIterable, Identifiable {
-    case direct
-    case clipboard
-
-    var id: String { rawValue }
-    var title: String { self == .direct ? "Type directly" : "Copy to clipboard" }
-}
-
-enum DictationMode: String, CaseIterable, Identifiable {
+enum DictationMode: String, CaseIterable, Identifiable, Codable {
+    case hybrid
     case pushToTalk
     case toggle
 
     var id: String { rawValue }
-    var title: String { self == .pushToTalk ? "Hold to speak" : "Press to start / stop" }
+
+    var title: String {
+        switch self {
+        case .hybrid: "Hold or double-tap (Recommended)"
+        case .pushToTalk: "Hold to speak"
+        case .toggle: "Press to start / stop"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .hybrid: "Hold to speak · Double-tap hands-free"
+        case .pushToTalk: "Hold to speak"
+        case .toggle: "Press to start and stop"
+        }
+    }
+}
+
+enum InsertionMode: String, CaseIterable, Identifiable, Codable {
+    case direct
+    case clipboard
+
+    var id: String { rawValue }
+
+    var title: String {
+        self == .direct ? "Type at cursor" : "Copy to clipboard"
+    }
+}
+
+enum PillVisibility: String, CaseIterable, Identifiable, Codable {
+    case whileDictating
+    case alwaysVisible
+    case hidden
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .whileDictating: "While dictating"
+        case .alwaysVisible: "Always visible"
+        case .hidden: "Hidden"
+        }
+    }
+}
+
+enum PillPosition: String, CaseIterable, Identifiable, Codable {
+    case bottomCenter
+    case topCenter
+    case bottomLeft
+    case bottomRight
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .bottomCenter: "Bottom center"
+        case .topCenter: "Top center"
+        case .bottomLeft: "Bottom left"
+        case .bottomRight: "Bottom right"
+        }
+    }
+}
+
+enum WritingStyle: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    case clean
+    case casual
+    case formal
+    case developer
+    case verbatim
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .clean: "Clean"
+        case .casual: "Casual"
+        case .formal: "Formal"
+        case .developer: "Developer"
+        case .verbatim: "Verbatim"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .clean: "Removes fillers, tracks self-corrections, crisp punctuation"
+        case .casual: "Relaxed lowercase chat tone without stiff trailing periods"
+        case .formal: "Polished capitalization and structured sentences for mail & docs"
+        case .developer: "Preserves camelCase, flags (-m), file extensions (.ts), and symbols"
+        case .verbatim: "Exact TinyASR output with zero post-processing"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .clean: "sparkles"
+        case .casual: "message.fill"
+        case .formal: "envelope.fill"
+        case .developer: "chevron.left.forwardslash.chevron.right"
+        case .verbatim: "quote.opening"
+        }
+    }
+
+    var sampleSpoken: String {
+        switch self {
+        case .clean: "so um quick update, let's meet friday no wait thursday at three pm"
+        case .casual: "hey um are you coming to dinner tonight at eight pm"
+        case .formal: "hi anika um the deck is ready, actually send it by thursday morning"
+        case .developer: "open user service dot ts and run git commit dash m fixed auth retry"
+        case .verbatim: "so um I think we should, yeah, ship it tomorrow"
+        }
+    }
+
+    var sampleFormatted: String {
+        switch self {
+        case .clean: "Quick update, let's meet Thursday at 3 PM."
+        case .casual: "hey are you coming to dinner tonight at 8 PM"
+        case .formal: "Hi Anika, the deck is ready. Send it by Thursday morning."
+        case .developer: "Open userService.ts and run git commit -m fixed auth retry"
+        case .verbatim: "So um I think we should, yeah, ship it tomorrow."
+        }
+    }
+}
+
+enum AppCategory: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    case messaging
+    case workChat
+    case email
+    case code
+    case documents
+    case other
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .messaging: "Personal Messaging"
+        case .workChat: "Work Chat"
+        case .email: "Email"
+        case .code: "Code & Terminal"
+        case .documents: "Notes & Docs"
+        case .other: "Other Apps"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .messaging: "Messages, WhatsApp, Telegram, Signal"
+        case .workChat: "Slack, Discord, Microsoft Teams, Linear"
+        case .email: "Mail, Spark, Mimestream, Superhuman"
+        case .code: "Cursor, VS Code, Xcode, Terminal, Ghostty"
+        case .documents: "Notes, Notion, Obsidian, Pages, Bear"
+        case .other: "Browsers and all other macOS apps"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .messaging: "bubble.left.and.bubble.right.fill"
+        case .workChat: "number.square.fill"
+        case .email: "envelope.badge.fill"
+        case .code: "terminal.fill"
+        case .documents: "doc.text.fill"
+        case .other: "macwindow"
+        }
+    }
+
+    var defaultStyle: WritingStyle {
+        switch self {
+        case .messaging: .casual
+        case .workChat: .clean
+        case .email: .formal
+        case .code: .developer
+        case .documents: .clean
+        case .other: .clean
+        }
+    }
+
+    static func classify(bundleID: String) -> AppCategory {
+        let lower = bundleID.lowercased()
+        if lower.isEmpty { return .other }
+
+        let messagingIDs = [
+            "com.apple.mobilesms", "net.whatsapp.whatsapp", "desktop.whatsapp",
+            "ru.keepcoder.telegram", "org.telegram.desktop", "org.whispersystems.signal-desktop",
+            "com.facebook.archon"
+        ]
+        if messagingIDs.contains(where: { lower.contains($0) }) { return .messaging }
+
+        let workChatIDs = [
+            "com.tinyspeck.slackmacgap", "com.hnc.discord", "com.microsoft.teams",
+            "com.linear", "us.zoom.xos"
+        ]
+        if workChatIDs.contains(where: { lower.contains($0) }) { return .workChat }
+
+        let emailIDs = [
+            "com.apple.mail", "com.readdle.smartemail", "com.mimestream.mimestream",
+            "com.superhuman.electron", "com.microsoft.outlook", "org.mozilla.thunderbird"
+        ]
+        if emailIDs.contains(where: { lower.contains($0) }) { return .email }
+
+        let codeIDs = [
+            "com.todesktop.230313mzl4w4u92", "com.microsoft.vscode", "com.apple.dt.xcode",
+            "com.apple.terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty",
+            "dev.warp.warp-stable", "com.exafunction.windsurf", "dev.zed.zed",
+            "com.jetbrains", "com.sublimetext"
+        ]
+        if codeIDs.contains(where: { lower.contains($0) }) { return .code }
+
+        let docIDs = [
+            "com.apple.notes", "notion.id", "md.obsidian", "com.apple.iwork.pages",
+            "net.shinyfrog.bear", "com.microsoft.word", "com.craft.craft"
+        ]
+        if docIDs.contains(where: { lower.contains($0) }) { return .documents }
+
+        return .other
+    }
+}
+
+struct DictionaryEntry: Identifiable, Codable, Hashable, Sendable {
+    let id: UUID
+    var term: String
+    var heardAs: [String]
+    var starred: Bool
+    var createdAt: Date
+
+    init(
+        id: UUID = UUID(),
+        term: String,
+        heardAs: [String] = [],
+        starred: Bool = false,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.term = term
+        self.heardAs = heardAs
+        self.starred = starred
+        self.createdAt = createdAt
+    }
+}
+
+struct VoiceSnippet: Identifiable, Codable, Hashable, Sendable {
+    let id: UUID
+    var cue: String
+    var expansion: String
+    var isEnabled: Bool
+    var createdAt: Date
+
+    init(
+        id: UUID = UUID(),
+        cue: String,
+        expansion: String,
+        isEnabled: Bool = true,
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.cue = cue
+        self.expansion = expansion
+        self.isEnabled = isEnabled
+        self.createdAt = createdAt
+    }
+}
+
+struct CustomAppRule: Identifiable, Codable, Hashable, Sendable {
+    let id: UUID
+    var appBundleID: String
+    var appName: String
+    var style: WritingStyle
+    var mentionNamesWithAt: Bool
+    var customReplacements: [String: String]
+
+    init(
+        id: UUID = UUID(),
+        appBundleID: String,
+        appName: String,
+        style: WritingStyle,
+        mentionNamesWithAt: Bool = false,
+        customReplacements: [String: String] = [:]
+    ) {
+        self.id = id
+        self.appBundleID = appBundleID
+        self.appName = appName
+        self.style = style
+        self.mentionNamesWithAt = mentionNamesWithAt
+        self.customReplacements = customReplacements
+    }
+}
+
+struct DictationRecord: Identifiable, Codable, Hashable, Sendable {
+    let id: UUID
+    let timestamp: Date
+    let rawText: String
+    let formattedText: String
+    let targetAppName: String
+    let targetAppBundleID: String
+    let languageCode: String
+    let style: WritingStyle
+    let wordCount: Int
+    let durationSeconds: Double
+
+    init(
+        id: UUID = UUID(),
+        timestamp: Date = Date(),
+        rawText: String,
+        formattedText: String,
+        targetAppName: String,
+        targetAppBundleID: String,
+        languageCode: String,
+        style: WritingStyle,
+        wordCount: Int? = nil,
+        durationSeconds: Double = 0
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.rawText = rawText
+        self.formattedText = formattedText
+        self.targetAppName = targetAppName
+        self.targetAppBundleID = targetAppBundleID
+        self.languageCode = languageCode
+        self.style = style
+        self.wordCount = wordCount ?? formattedText.split(whereSeparator: { $0.isWhitespace }).count
+        self.durationSeconds = max(0, durationSeconds)
+    }
+
+    var wasFormatted: Bool {
+        rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            != formattedText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var wordsPerMinute: Int {
+        guard durationSeconds >= 0.5, wordCount > 0 else { return 0 }
+        return Int((Double(wordCount) / (durationSeconds / 60.0)).rounded())
+    }
 }
 
 struct ShortcutModifiers: OptionSet, Codable, Hashable {
@@ -281,21 +612,4 @@ struct AudioInputDevice: Identifiable, Equatable, Hashable {
 struct MicrophonePreference: Codable, Equatable, Hashable {
     let uid: String
     let name: String
-}
-
-struct LanguageChoice: Identifiable, Hashable {
-    let code: String
-    let title: String
-    var id: String { code }
-
-    static let supported: [LanguageChoice] = [
-        .init(code: "", title: "Detect automatically"),
-        .init(code: "en-US", title: "English"),
-        .init(code: "hi-IN", title: "Hindi"),
-        .init(code: "bn-IN", title: "Bengali"),
-        .init(code: "es-ES", title: "Spanish"),
-        .init(code: "fr-FR", title: "French"),
-        .init(code: "de-DE", title: "German"),
-        .init(code: "ja-JP", title: "Japanese")
-    ]
 }

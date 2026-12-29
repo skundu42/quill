@@ -6,7 +6,7 @@ export const dynamic = "force-static";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Quill Voice Typing for macOS",
+    name: "Quill 2.0 — Offline Voice Typing for macOS",
     short_name: siteConfig.name,
     description: siteConfig.description,
     start_url: "/",

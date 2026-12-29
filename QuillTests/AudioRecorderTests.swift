@@ -5,7 +5,7 @@ import XCTest
 @testable import Quill
 
 final class AudioRecorderTests: XCTestCase {
-    func testConverterPreservesSpeechOnSecondStereoChannel() throws {
+    func testConverterOutputs16kHzMonoFloat32AndPreservesSpeechOnSecondStereoChannel() throws {
         let inputFormat = try XCTUnwrap(AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
             sampleRate: 48_000,
@@ -13,6 +13,12 @@ final class AudioRecorderTests: XCTestCase {
             interleaved: false
         ))
         let converter = try AudioRecorder.makeConverter(from: inputFormat)
+
+        XCTAssertEqual(converter.outputFormat.commonFormat, .pcmFormatFloat32)
+        XCTAssertEqual(converter.outputFormat.sampleRate, 16_000)
+        XCTAssertEqual(converter.outputFormat.channelCount, 1)
+        XCTAssertFalse(converter.outputFormat.isInterleaved)
+
         let input = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: 1_024))
         input.frameLength = 1_024
         let channels = try XCTUnwrap(input.floatChannelData)
@@ -32,8 +38,8 @@ final class AudioRecorderTests: XCTestCase {
         XCTAssertNotEqual(status, .error)
         XCTAssertNil(error)
         XCTAssertGreaterThan(output.frameLength, 0)
-        let samples = try XCTUnwrap(output.int16ChannelData).pointee
-        XCTAssertTrue(UnsafeBufferPointer(start: samples, count: Int(output.frameLength)).contains { $0 != 0 })
+        let samples = try XCTUnwrap(output.floatChannelData).pointee
+        XCTAssertTrue(UnsafeBufferPointer(start: samples, count: Int(output.frameLength)).contains { abs($0) > 0.01 })
     }
 
     func testPreparingDefaultAndFallbackReplacesThePreviousDevice() throws {

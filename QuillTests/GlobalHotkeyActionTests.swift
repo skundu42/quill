@@ -10,10 +10,15 @@ final class GlobalHotkeyActionTests: XCTestCase {
             (.option, .pushToTalk, .defaultDictation, true),
             ([.command, .option], .pushToTalk, custom, true),
             (.option, .pushToTalk, custom, true),
+            (.option, .hybrid, .defaultDictation, true),
+            ([.command, .option], .hybrid, custom, true),
+            ([], .hybrid, .defaultDictation, true),
             ([], .toggle, .defaultDictation, true),
             (.option, .toggle, .defaultDictation, false),
             ([.command, .option], .pushToTalk, .defaultDictation, false),
-            (.option, .pushToTalk, nil, false)
+            ([.command, .option], .hybrid, .defaultDictation, false),
+            (.option, .pushToTalk, nil, false),
+            (.option, .hybrid, nil, false),
         ]
         for (flags, mode, shortcut, expected) in cases {
             let event = try XCTUnwrap(NSEvent.keyEvent(
@@ -28,6 +33,33 @@ final class GlobalHotkeyActionTests: XCTestCase {
                 "flags=\(flags), mode=\(mode)"
             )
         }
+    }
+
+    func testNonEscapeKeyIsNeverEscapeCancellation() throws {
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [],
+            timestamp: 0, windowNumber: 0, context: nil,
+            characters: "a", charactersIgnoringModifiers: "a",
+            isARepeat: false, keyCode: UInt16(kVK_ANSI_A)
+        ))
+        XCTAssertFalse(
+            GlobalHotkeyAction.isEscapeCancellation(event, mode: .hybrid, dictationShortcut: .defaultDictation)
+        )
+    }
+
+    func testHybridModeRoutesPressAndReleaseSeparately() {
+        XCTAssertEqual(
+            GlobalHotkeyAction.resolve(eventKind: UInt32(kEventHotKeyPressed), mode: .hybrid),
+            .press
+        )
+        XCTAssertEqual(
+            GlobalHotkeyAction.resolve(eventKind: UInt32(kEventHotKeyReleased), mode: .hybrid),
+            .release
+        )
+        XCTAssertEqual(
+            GlobalHotkeyAction.resolve(eventKind: 0, mode: .hybrid),
+            .ignore
+        )
     }
 
     func testPushToTalkRoutesPressAndReleaseSeparately() {
@@ -52,22 +84,24 @@ final class GlobalHotkeyActionTests: XCTestCase {
         )
     }
 
-    func testPasteLastUsesPressAndIgnoresRelease() {
-        XCTAssertEqual(
-            GlobalHotkeyAction.resolve(
-                eventKind: UInt32(kEventHotKeyPressed),
-                shortcutAction: .pasteLast,
-                mode: .pushToTalk
-            ),
-            .pasteLast
-        )
-        XCTAssertEqual(
-            GlobalHotkeyAction.resolve(
-                eventKind: UInt32(kEventHotKeyReleased),
-                shortcutAction: .pasteLast,
-                mode: .toggle
-            ),
-            .ignore
-        )
+    func testPasteLastUsesPressAndIgnoresReleaseAcrossAllModes() {
+        for mode in DictationMode.allCases {
+            XCTAssertEqual(
+                GlobalHotkeyAction.resolve(
+                    eventKind: UInt32(kEventHotKeyPressed),
+                    shortcutAction: .pasteLast,
+                    mode: mode
+                ),
+                .pasteLast
+            )
+            XCTAssertEqual(
+                GlobalHotkeyAction.resolve(
+                    eventKind: UInt32(kEventHotKeyReleased),
+                    shortcutAction: .pasteLast,
+                    mode: mode
+                ),
+                .ignore
+            )
+        }
     }
 }

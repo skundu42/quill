@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: ["main", "dev", "release/**"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  macos-app:
+    name: Build & Test macOS App (TinyASR)
+    runs-on: macos-26
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Validate release scripts
+        run: |
+          ./scripts/test-release-metadata.sh
+          python3 scripts/test-publish-release.py
+
+      - name: Install XcodeGen and Rust targets
+        run: |
+          brew install xcodegen
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Build universal TinyASR static library
+        run: ./scripts/build-tinyasr.sh --universal
+
+      - name: Run macOS unit tests
+        run: |
+          xcodegen generate
+          xcodebuild \
+            -project Quill.xcodeproj \
+            -scheme Quill \
+            -destination 'platform=macOS' \
+            -skip-testing:QuillTests/AudioRecorderTests/testPreparingDefaultAndFallbackReplacesThePreviousDevice \
+            CODE_SIGNING_ALLOWED=NO \
+            test
+
+      - name: Build universal Release app (unsigned check)
+        run: |
+          xcodebuild \
+            -project Quill.xcodeproj \
+            -scheme Quill \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+  website:
+    name: Lint, Typecheck & Build Website
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: website
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build

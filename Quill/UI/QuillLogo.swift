@@ -1,8 +1,26 @@
 import SwiftUI
 
 enum QuillBrand {
+    /// Signature Quill deep ink surface (`#111312`).
     static let ink = Color(red: 17 / 255, green: 19 / 255, blue: 18 / 255)
+
+    /// Elevated dark surface for nested controls on ink backgrounds (`#1A1E1C`).
+    static let inkElevated = Color(red: 26 / 255, green: 30 / 255, blue: 28 / 255)
+
+    /// Subtle dark hairline stroke for dark surfaces.
+    static let inkStroke = Color.white.opacity(0.11)
+
+    /// Electric Signal Mint accent (`#DDFFC5`).
     static let signal = Color(red: 221 / 255, green: 255 / 255, blue: 197 / 255)
+
+    /// Deeper forest emerald used for legible mint text/icons on light surfaces.
+    static let signalDeep = Color(red: 28 / 255, green: 112 / 255, blue: 62 / 255)
+
+    /// Warm amber for warnings & setup prompts.
+    static let amber = Color(red: 245 / 255, green: 165 / 255, blue: 36 / 255)
+
+    /// Crisp confirmation green.
+    static let emerald = Color(red: 46 / 255, green: 184 / 255, blue: 106 / 255)
 }
 
 struct QuillLogoView: View {
@@ -12,6 +30,8 @@ struct QuillLogoView: View {
         ZStack {
             RoundedRectangle(cornerRadius: size * 0.234, style: .continuous)
                 .fill(QuillBrand.ink)
+            RoundedRectangle(cornerRadius: size * 0.234, style: .continuous)
+                .stroke(QuillBrand.signal.opacity(0.18), lineWidth: max(1, size * 0.014))
             QuillNibShape()
                 .fill(QuillBrand.signal)
                 .padding(size * 0.16)
@@ -20,7 +40,7 @@ struct QuillLogoView: View {
                 .padding(size * 0.16)
         }
         .frame(width: size, height: size)
-        .shadow(color: .black.opacity(0.12), radius: size * 0.2, y: size * 0.09)
+        .shadow(color: .black.opacity(0.16), radius: size * 0.2, y: size * 0.08)
         .accessibilityHidden(true)
     }
 }

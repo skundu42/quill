@@ -5,31 +5,29 @@ import XCTest
 final class PasteLastTranscriptTests: XCTestCase {
     override func setUp() {
         super.setUp()
-        AppState.shared.phase = .idle
-        AppState.shared.lastTranscript = ""
-        AppState.shared.lastError = nil
+        resetSharedAppState()
     }
 
     override func tearDown() {
-        AppState.shared.phase = .idle
-        AppState.shared.lastTranscript = ""
-        AppState.shared.lastError = nil
+        resetSharedAppState()
         super.tearDown()
     }
 
-    func testPasteLastUsesDirectInsertionWithoutRecordingStats() async throws {
+    func testPasteLastUsesDirectInsertionWithoutRecordingStatsOrHistory() async throws {
         let context = try makeContext()
         defer { context.cleanup() }
         AppState.shared.lastTranscript = "Latest words"
-        let totalBefore = context.stats.totalDictations
+        let statsBefore = context.stats.totalDictations
+        let historyBefore = context.history.records.count
 
         context.controller.pasteLastTranscript()
-        await waitForInsertion(context.insertion)
+        await waitUntil { context.insertion.insertedText != nil && AppState.shared.phase == .idle }
 
         XCTAssertEqual(context.insertion.insertedText, "Latest words")
         XCTAssertEqual(context.insertion.insertedMode, .direct)
         XCTAssertEqual(AppState.shared.lastTranscript, "Latest words")
-        XCTAssertEqual(context.stats.totalDictations, totalBefore)
+        XCTAssertEqual(context.stats.totalDictations, statsBefore)
+        XCTAssertEqual(context.history.records.count, historyBefore)
         XCTAssertEqual(AppState.shared.phase, .idle)
     }
 
@@ -56,7 +54,31 @@ final class PasteLastTranscriptTests: XCTestCase {
         XCTAssertEqual(AppState.shared.phase, .listening)
     }
 
-    func testUnavailableTargetKeepsTranscriptAndStatisticsUnchanged() async throws {
+    func testPasteTextInsertsTrimmedTextAndRoutesToSandboxWhenActive() async throws {
+        let context = try makeContext()
+        defer { context.cleanup() }
+
+        // Whitespace-only text is ignored.
+        context.controller.pasteText("   \n  ")
+        XCTAssertNil(context.insertion.insertedText)
+
+        // With sandbox handler set, pasteText delivers directly to the sandbox.
+        var sandboxReceived: String?
+        context.controller.setLocalSandboxHandler { sandboxReceived = $0 }
+        context.controller.pasteText("  Hello sandbox  ")
+        XCTAssertEqual(sandboxReceived, "Hello sandbox")
+        XCTAssertNil(context.insertion.insertedText)
+
+        // Clearing sandbox handler restores direct insertion.
+        context.controller.setLocalSandboxHandler(nil)
+        context.controller.pasteText("  Direct paste  ")
+        await waitUntil { context.insertion.insertedText != nil && AppState.shared.phase == .idle }
+        XCTAssertEqual(context.insertion.insertedText, "Direct paste")
+        XCTAssertEqual(context.insertion.insertedMode, .direct)
+        XCTAssertEqual(AppState.shared.phase, .idle)
+    }
+
+    func testUnavailableTargetFallbackKeepsTranscriptAndStatsUnchanged() async throws {
         let context = try makeContext()
         defer { context.cleanup() }
         AppState.shared.lastTranscript = "Keep this transcript"
@@ -64,9 +86,7 @@ final class PasteLastTranscriptTests: XCTestCase {
         let totalBefore = context.stats.totalDictations
 
         context.controller.pasteLastTranscript()
-        for _ in 0..<20 where AppState.shared.phase == .inserting {
-            await Task.yield()
-        }
+        await waitUntil { AppState.shared.lastError != nil }
 
         XCTAssertEqual(
             AppState.shared.lastError,
@@ -74,92 +94,13 @@ final class PasteLastTranscriptTests: XCTestCase {
         )
         XCTAssertEqual(AppState.shared.lastTranscript, "Keep this transcript")
         XCTAssertEqual(context.stats.totalDictations, totalBefore)
+        XCTAssertTrue(context.history.records.isEmpty)
     }
 
-    func testTurnCompleteBeforeFinalDoesNotDiscardTranscript() async throws {
+    func testCancelDuringPasteLastStopsInsertionCleanly() async throws {
         let context = try makeContext()
         defer { context.cleanup() }
-        beginFinalizing(context.controller)
-        let generation = context.controller.sessionGeneration
-
-        context.controller.receive(.turnComplete, generation: generation)
-        XCTAssertNil(context.controller.completionTask)
-        XCTAssertEqual(AppState.shared.phase, .finalizing)
-
-        context.controller.receive(.final("Delayed final words"), generation: generation)
-        await context.controller.completionTask?.value
-
-        XCTAssertEqual(context.insertion.insertedText, "Delayed final words")
-        XCTAssertEqual(AppState.shared.lastTranscript, "Delayed final words")
-        XCTAssertEqual(context.stats.totalDictations, 1)
-        XCTAssertEqual(AppState.shared.phase, .idle)
-    }
-
-    func testFinalTranscriptBeforeStopIsInsertedOnlyAfterAudioEnd() async throws {
-        let context = try makeContext()
-        defer { context.cleanup() }
-        AppState.shared.phase = .listening
-        let generation = context.controller.sessionGeneration
-
-        context.controller.receive(.final("Already finalized words"), generation: generation)
-        context.controller.receive(.turnComplete, generation: generation)
-
-        XCTAssertNil(context.controller.completionTask)
-        XCTAssertNil(context.insertion.insertedText)
-        XCTAssertEqual(AppState.shared.phase, .listening)
-
-        context.controller.stop()
-        XCTAssertNil(context.controller.completionTask)
-        let queue = GeminiOutboundQueue(capacity: 1)
-        context.controller.endAudioInput(on: GeminiLiveSession(outboundQueue: queue))
-        queue.finish()
-        var iterator = queue.stream.makeAsyncIterator()
-        let endMarker = await iterator.next()
-        XCTAssertEqual(endMarker, .activityEnd)
-        await context.controller.completionTask?.value
-
-        XCTAssertEqual(context.insertion.insertedText, "Already finalized words")
-        XCTAssertEqual(AppState.shared.lastTranscript, "Already finalized words")
-        XCTAssertEqual(context.stats.totalDictations, 1)
-        XCTAssertEqual(AppState.shared.phase, .idle)
-    }
-
-    func testFinalArrivingBetweenStopAndAudioEndIsPreserved() async throws {
-        let context = try makeContext()
-        defer { context.cleanup() }
-        AppState.shared.phase = .listening
-        let generation = context.controller.sessionGeneration
-
-        context.controller.stop()
-        context.controller.receive(.final("Words received during stop"), generation: generation)
-        XCTAssertNil(context.controller.completionTask)
-        XCTAssertNil(context.insertion.insertedText)
-
-        context.controller.endAudioInput(on: GeminiLiveSession())
-        await context.controller.completionTask?.value
-
-        XCTAssertEqual(context.insertion.insertedText, "Words received during stop")
-        XCTAssertEqual(context.stats.totalDictations, 1)
-        XCTAssertEqual(AppState.shared.phase, .idle)
-    }
-
-    func testExplicitEmptyFinalCompletesWithoutInsertion() async throws {
-        let context = try makeContext()
-        defer { context.cleanup() }
-        beginFinalizing(context.controller)
-
-        context.controller.receive(.final(""), generation: context.controller.sessionGeneration)
-        await context.controller.completionTask?.value
-
-        XCTAssertNil(context.insertion.insertedText)
-        XCTAssertEqual(context.stats.totalDictations, 0)
-        XCTAssertEqual(AppState.shared.phase, .idle)
-    }
-
-    func testCancelDuringCompletedDictationCancelsInsertion() async throws {
-        let context = try makeContext()
-        defer { context.cleanup() }
-        let enteredInsertion = expectation(description: "insertion suspended")
+        let enteredInsertion = expectation(description: "paste insertion suspended")
         var resume: CheckedContinuation<Void, Never>?
         context.insertion.beforeInsert = {
             await withCheckedContinuation {
@@ -168,125 +109,118 @@ final class PasteLastTranscriptTests: XCTestCase {
             }
             try Task.checkCancellation()
         }
-        beginFinalizing(context.controller)
-        context.controller.receive(.final("Cancelled words"), generation: context.controller.sessionGeneration)
-        let completion = try XCTUnwrap(context.controller.completionTask)
+        AppState.shared.lastTranscript = "Cancelled paste"
+
+        context.controller.pasteLastTranscript()
         await fulfillment(of: [enteredInsertion], timeout: 2)
+        XCTAssertEqual(AppState.shared.phase, .inserting)
 
         XCTAssertTrue(context.controller.cancel())
         resume?.resume()
-        await completion.value
+        await Task.yield()
 
-        XCTAssertTrue(completion.isCancelled)
         XCTAssertNil(context.insertion.insertedText)
-        XCTAssertEqual(context.stats.totalDictations, 0)
         XCTAssertEqual(AppState.shared.phase, .idle)
     }
 
-    func testLateInsertionResultCannotOverwriteANewerSession() async throws {
-        for insertionError in [nil, TextInsertionError.targetUnavailableCopiedToClipboard] {
-            let context = try makeContext()
-            defer { context.cleanup() }
-            let enteredInsertion = expectation(description: "insertion suspended")
-            var resume: CheckedContinuation<Void, Never>?
-            context.insertion.beforeInsert = {
-                await withCheckedContinuation {
-                    resume = $0
-                    enteredInsertion.fulfill()
-                }
-                // Simulate an external operation that finishes despite cancellation.
-            }
-            context.insertion.errorToThrow = insertionError
-            beginFinalizing(context.controller)
-            context.controller.receive(.final("Old words"), generation: context.controller.sessionGeneration)
-            let completion = try XCTUnwrap(context.controller.completionTask)
-            await fulfillment(of: [enteredInsertion], timeout: 2)
-
-            XCTAssertTrue(context.controller.cancel())
-            AppState.shared.phase = .listening
-            AppState.shared.lastTranscript = "Newer words"
-            resume?.resume()
-            await completion.value
-
-            XCTAssertEqual(AppState.shared.phase, .listening)
-            XCTAssertEqual(AppState.shared.lastTranscript, "Newer words")
-            XCTAssertNil(AppState.shared.lastError)
-            XCTAssertEqual(context.stats.totalDictations, 0)
+    func testDictationTargetUnavailableFallbackStillRecordsHistoryAndStats() async throws {
+        let sessionStarted = expectation(description: "TinyASR session started")
+        let ended = expectation(description: "dictation ended")
+        let session = PasteMockTinyASRSession(finalText: "fallback note", finalLanguage: "en")
+        let transcriber = PasteMockTinyASRTranscriber(session: session) {
+            sessionStarted.fulfill()
         }
-    }
-
-    func testLocalDictationCompletesWithoutGeminiCredentials() async throws {
-        let context = try makeContext(barkTranscriber: StubBarkTranscriber(text: "Local words"))
+        let context = try makeContext(transcriber: transcriber)
         defer { context.cleanup() }
-        AppState.shared.phase = .finalizing
+        context.insertion.capturedTarget = TextInsertionTarget(
+            processIdentifier: 4242,
+            focusedElement: nil,
+            pasteEventClassification: nil,
+            appName: "Notes",
+            bundleIdentifier: "com.apple.Notes"
+        )
+        context.insertion.errorToThrow = TextInsertionError.targetUnavailableCopiedToClipboard
+        context.controller.onDictationEnded = { ended.fulfill() }
 
-        context.controller.finishBarkAudio(generation: context.controller.sessionGeneration)
-        await context.controller.barkTranscriptionTask?.value
-        await context.controller.completionTask?.value
+        context.controller.start(handsFree: false)
+        await fulfillment(of: [sessionStarted], timeout: 2)
+        context.audio.emitChunk([Float](repeating: 0.1, count: 1_600))
+        context.controller.stop()
+        await fulfillment(of: [ended], timeout: 2)
 
-        XCTAssertEqual(context.insertion.insertedText, "Local words")
-        XCTAssertEqual(AppState.shared.lastTranscript, "Local words")
+        XCTAssertEqual(AppState.shared.lastTranscript, "Fallback note.")
+        XCTAssertEqual(
+            AppState.shared.lastError,
+            TextInsertionError.targetUnavailableCopiedToClipboard.localizedDescription
+        )
         XCTAssertEqual(context.stats.totalDictations, 1)
-        XCTAssertEqual(AppState.shared.phase, .idle)
+        XCTAssertEqual(context.history.records.count, 1)
+        XCTAssertEqual(context.history.records.first?.formattedText, "Fallback note.")
     }
 
-    func testCancelledLocalResultCannotInsertIntoANewerSession() async throws {
-        let started = expectation(description: "local transcription started")
-        let transcriber = SuspendedBarkTranscriber(onStart: { started.fulfill() })
-        let context = try makeContext(barkTranscriber: transcriber)
-        defer { context.cleanup() }
-        AppState.shared.phase = .finalizing
-        context.controller.finishBarkAudio(generation: context.controller.sessionGeneration)
-        let transcription = try XCTUnwrap(context.controller.barkTranscriptionTask)
-        await fulfillment(of: [started], timeout: 2)
+    // MARK: - Helpers
 
-        XCTAssertTrue(context.controller.cancel())
-        AppState.shared.phase = .listening
-        AppState.shared.lastTranscript = "Newer words"
-        await transcriber.finish()
-        await transcription.value
-
-        XCTAssertNil(context.insertion.insertedText)
-        XCTAssertEqual(context.stats.totalDictations, 0)
-        XCTAssertEqual(AppState.shared.lastTranscript, "Newer words")
-        XCTAssertEqual(AppState.shared.phase, .listening)
+    private func resetSharedAppState() {
+        AppState.shared.phase = .idle
+        AppState.shared.interimTranscript = ""
+        AppState.shared.committedTranscript = ""
+        AppState.shared.lastTranscript = ""
+        AppState.shared.lastRawTranscript = ""
+        AppState.shared.lastDetectedLanguage = ""
+        AppState.shared.activeTargetAppName = ""
+        AppState.shared.activeTargetBundleID = ""
+        AppState.shared.isHandsFreeLocked = false
+        AppState.shared.lastError = nil
+        AppState.shared.audioLevel = 0
     }
 
-    private func beginFinalizing(_ controller: DictationController) {
-        AppState.shared.phase = .listening
-        controller.stop()
-        controller.endAudioInput(on: GeminiLiveSession())
-    }
-
-    private func waitForInsertion(_ insertion: FakeTextInsertionService) async {
-        for _ in 0..<20 where insertion.insertedText == nil {
-            await Task.yield()
+    private func waitUntil(
+        timeoutIterations: Int = 60,
+        condition: @MainActor () -> Bool
+    ) async {
+        for _ in 0..<timeoutIterations {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(10))
         }
     }
 
-    private func makeContext(barkTranscriber: any BarkTranscribing = BarkTranscriber.shared) throws -> TestContext {
+    private func makeContext(
+        transcriber: any TinyASRTranscribing = PasteMockTinyASRTranscriber(
+            session: PasteMockTinyASRSession(finalText: "", finalLanguage: "en")
+        )
+    ) throws -> PasteTestContext {
         let suiteName = "PasteLastTranscriptTests.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
-        let temporaryDirectory = FileManager.default.temporaryDirectory
+        let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("PasteLastTranscriptTests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+
         let preferences = AppPreferences(defaults: defaults)
         let stats = LocalStatsStore(defaults: defaults)
-        let keys = LocalAPIKeyStore(fileURL: temporaryDirectory.appendingPathComponent("api-key"))
-        let insertion = FakeTextInsertionService()
+        let history = DictationHistoryStore(fileURL: tempDir.appendingPathComponent("history.json"))
+        let modelManager = TinyASRModelManager(rootDirectory: tempDir.appendingPathComponent("models"))
+        let audio = PasteMockAudioRecorder()
+        let insertion = PasteMockTextInsertionService()
         let controller = DictationController(
             state: .shared,
             preferences: preferences,
             stats: stats,
-            apiKeys: keys,
+            history: history,
+            modelManager: modelManager,
+            transcriber: transcriber,
+            audioRecorder: audio,
             insertionService: insertion,
-            barkTranscriber: barkTranscriber
+            requestMicrophoneAccess: { true }
         )
-        return TestContext(
+
+        return PasteTestContext(
             suiteName: suiteName,
             defaults: defaults,
-            temporaryDirectory: temporaryDirectory,
+            tempDir: tempDir,
+            preferences: preferences,
             stats: stats,
+            history: history,
+            audio: audio,
             insertion: insertion,
             controller: controller
         )
@@ -294,14 +228,34 @@ final class PasteLastTranscriptTests: XCTestCase {
 }
 
 @MainActor
-private final class FakeTextInsertionService: TextInsertionServing {
+private struct PasteTestContext {
+    let suiteName: String
+    let defaults: UserDefaults
+    let tempDir: URL
+    let preferences: AppPreferences
+    let stats: LocalStatsStore
+    let history: DictationHistoryStore
+    let audio: PasteMockAudioRecorder
+    let insertion: PasteMockTextInsertionService
+    let controller: DictationController
+
+    func cleanup() {
+        _ = controller.cancel()
+        defaults.removePersistentDomain(forName: suiteName)
+        try? FileManager.default.removeItem(at: tempDir)
+    }
+}
+
+@MainActor
+private final class PasteMockTextInsertionService: TextInsertionServing {
+    var capturedTarget: TextInsertionTarget?
     var insertedText: String?
     var insertedMode: InsertionMode?
     var errorToThrow: Error?
     var beforeInsert: (() async throws -> Void)?
 
     func rememberFrontmostTarget() {}
-    func captureTarget() -> TextInsertionTarget? { nil }
+    func captureTarget() -> TextInsertionTarget? { capturedTarget }
 
     func insert(_ text: String, mode: InsertionMode, target: TextInsertionTarget?) async throws {
         try await beforeInsert?()
@@ -311,42 +265,72 @@ private final class FakeTextInsertionService: TextInsertionServing {
     }
 }
 
-@MainActor
-private struct TestContext {
-    let suiteName: String
-    let defaults: UserDefaults
-    let temporaryDirectory: URL
-    let stats: LocalStatsStore
-    let insertion: FakeTextInsertionService
-    let controller: DictationController
+private final class PasteMockAudioRecorder: AudioRecording, @unchecked Sendable {
+    private let lock = NSLock()
+    private var chunkHandler: AudioRecorder.ChunkHandler?
 
-    func cleanup() {
-        controller.cancel()
-        defaults.removePersistentDomain(forName: suiteName)
-        try? FileManager.default.removeItem(at: temporaryDirectory)
+    func prewarm(microphone: MicrophonePreference?) throws -> AudioInputResolution {
+        AudioInputResolution(
+            device: AudioInputDevice(deviceID: 1, uid: "mock-mic", name: "Mock Mic"),
+            usedFallback: false
+        )
     }
-}
 
-private struct StubBarkTranscriber: BarkTranscribing {
-    let text: String
-    func transcribe(pcm: Data) async throws -> String { text }
-}
+    func start(
+        microphone: MicrophonePreference?,
+        onChunk: @escaping AudioRecorder.ChunkHandler,
+        onLevel: @escaping AudioRecorder.LevelHandler,
+        onError: @escaping AudioRecorder.ErrorHandler
+    ) throws -> AudioInputResolution {
+        lock.withLock {
+            chunkHandler = onChunk
+        }
+        return AudioInputResolution(
+            device: AudioInputDevice(deviceID: 1, uid: "mock-mic", name: "Mock Mic"),
+            usedFallback: false
+        )
+    }
 
-private actor SuspendedBarkTranscriber: BarkTranscribing {
-    private var continuation: CheckedContinuation<String, Never>?
-    let onStart: @Sendable () -> Void
-
-    init(onStart: @escaping @Sendable () -> Void) { self.onStart = onStart }
-
-    func transcribe(pcm: Data) async throws -> String {
-        await withCheckedContinuation {
-            continuation = $0
-            onStart()
+    func stop() {
+        lock.withLock {
+            chunkHandler = nil
         }
     }
 
-    func finish() {
-        continuation?.resume(returning: "Cancelled local words")
-        continuation = nil
+    func emitChunk(_ samples: [Float]) {
+        let handler = lock.withLock { chunkHandler }
+        handler?(samples)
     }
+}
+
+private final class PasteMockTinyASRSession: TinyASRSessionHandle, @unchecked Sendable {
+    let finalText: String
+    let finalLanguage: String
+
+    init(finalText: String, finalLanguage: String) {
+        self.finalText = finalText
+        self.finalLanguage = finalLanguage
+    }
+
+    func pushAudio(_ samples: [Float]) async -> TinyASRStreamEvent? { nil }
+    func finish() async throws -> (text: String, languageCode: String) { (finalText, finalLanguage) }
+    func cancel() async {}
+}
+
+private final class PasteMockTinyASRTranscriber: TinyASRTranscribing, @unchecked Sendable {
+    let session: PasteMockTinyASRSession
+    let onStart: (@Sendable () -> Void)?
+
+    init(session: PasteMockTinyASRSession, onStart: (@Sendable () -> Void)? = nil) {
+        self.session = session
+        self.onStart = onStart
+    }
+
+    func startSession(config: TinyASRSessionConfig) async throws -> any TinyASRSessionHandle {
+        onStart?()
+        return session
+    }
+
+    func preloadDefaultModel() async {}
+    func unloadModels() async {}
 }

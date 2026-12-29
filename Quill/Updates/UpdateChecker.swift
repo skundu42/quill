@@ -89,7 +89,9 @@ final class UpdateChecker: ObservableObject {
             \SPUUpdater.automaticallyDownloadsUpdates,
         ].map { keyPath in
             updater.observe(keyPath, options: [.new]) { [weak self] _, _ in
-                Task { @MainActor in self?.objectWillChange.send() }
+                DispatchQueue.main.async {
+                    self?.objectWillChange.send()
+                }
             }
         }
         canCheckObservation = updater.observe(
@@ -97,7 +99,7 @@ final class UpdateChecker: ObservableObject {
             options: [.initial, .new]
         ) { [weak self] _, change in
             let canCheck = change.newValue ?? false
-            Task { @MainActor in
+            DispatchQueue.main.async {
                 self?.canCheckForUpdates = canCheck
             }
         }

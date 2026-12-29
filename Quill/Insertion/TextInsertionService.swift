@@ -18,8 +18,24 @@ enum TextInsertionError: LocalizedError {
 
 struct TextInsertionTarget {
     let processIdentifier: pid_t
+    let appName: String
+    let bundleIdentifier: String
     let focusedElement: AXUIElement?
     let pasteEventClassification: Task<Bool, Never>?
+
+    init(
+        processIdentifier: pid_t,
+        focusedElement: AXUIElement?,
+        pasteEventClassification: Task<Bool, Never>?,
+        appName: String = "",
+        bundleIdentifier: String = ""
+    ) {
+        self.processIdentifier = processIdentifier
+        self.focusedElement = focusedElement
+        self.pasteEventClassification = pasteEventClassification
+        self.appName = appName
+        self.bundleIdentifier = bundleIdentifier
+    }
 
     func usesPasteEvent() async -> Bool {
         await pasteEventClassification?.value ?? false
@@ -76,10 +92,11 @@ final class TextInsertionService: TextInsertionServing {
         if status == .success,
            let focusedValue,
            CFGetTypeID(focusedValue) == AXUIElementGetTypeID() {
-            focusedElement = unsafeBitCast(focusedValue, to: AXUIElement.self)
+            focusedElement = (focusedValue as! AXUIElement)
         } else {
             focusedElement = nil
         }
+
         if let lastExternalTarget,
            lastExternalTarget.processIdentifier == application.processIdentifier,
            elementsAreEqual(lastExternalTarget.focusedElement, focusedElement) {
@@ -93,7 +110,9 @@ final class TextInsertionService: TextInsertionServing {
                 Task.detached(priority: .userInitiated) {
                     Self.isInsideWebArea(element)
                 }
-            }
+            },
+            appName: application.localizedName ?? "",
+            bundleIdentifier: application.bundleIdentifier ?? ""
         )
         lastExternalTarget = target
         return target
@@ -164,7 +183,7 @@ final class TextInsertionService: TextInsertionServing {
                originalElement,
                kAXSelectedTextAttribute as CFString,
                text as CFString
-            ) == .success {
+           ) == .success {
             return
         }
         try pasteWithClipboardPreservation(text, target: target)
@@ -190,7 +209,7 @@ final class TextInsertionService: TextInsertionServing {
         CFGetTypeID(focusedValue) == AXUIElementGetTypeID() else {
             return nil
         }
-        return unsafeBitCast(focusedValue, to: AXUIElement.self)
+        return (focusedValue as! AXUIElement)
     }
 
     nonisolated private static func isInsideWebArea(_ element: AXUIElement) -> Bool {
@@ -212,7 +231,7 @@ final class TextInsertionService: TextInsertionServing {
             CFGetTypeID(parentValue) == AXUIElementGetTypeID() else {
                 return false
             }
-            current = unsafeBitCast(parentValue, to: AXUIElement.self)
+            current = (parentValue as! AXUIElement)
         }
         return false
     }

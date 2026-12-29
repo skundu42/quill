@@ -7,16 +7,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let state = AppState.shared
     let preferences = AppPreferences.shared
     let stats = LocalStatsStore.shared
-    let apiKeys = LocalAPIKeyStore.shared
+    let history = DictationHistoryStore.shared
+    let modelManager = TinyASRModelManager.shared
     let updateChecker = UpdateChecker.shared
     let audioDevices = AudioInputDeviceCatalog()
+
     private let hotkeyManager = GlobalHotkeyManager()
     lazy var shortcutCoordinator = ShortcutCoordinator(preferences: preferences, registrar: hotkeyManager)
     lazy var dictationController = DictationController(
         state: state,
         preferences: preferences,
         stats: stats,
-        apiKeys: apiKeys
+        history: history,
+        modelManager: modelManager,
+        transcriber: TinyASREngine.shared
     )
 
     private var pillController: DictationPillPanelController?
@@ -26,6 +30,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var primaryMenuItem: NSMenuItem?
     private var statusMenuItem: NSMenuItem?
     private var pasteLastMenuItem: NSMenuItem?
+    private var languageMenu: NSMenu?
+    private var privateModeMenuItem: NSMenuItem?
     private var updateMenuItem: NSMenuItem?
     private var cancellables = Set<AnyCancellable>()
 
@@ -35,23 +41,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         setupStatusItem()
 
-        hotkeyManager.onPress = { [weak self] in self?.dictationController.start() }
+        hotkeyManager.onPress = { [weak self] in self?.dictationController.start(handsFree: false) }
         hotkeyManager.onRelease = { [weak self] in self?.dictationController.stop() }
         hotkeyManager.onToggle = { [weak self] in self?.dictationController.toggle() }
+        hotkeyManager.onLockHandsFree = { [weak self] in self?.dictationController.start(handsFree: true) }
         hotkeyManager.onPasteLast = { [weak self] in self?.dictationController.pasteLastTranscript() }
         hotkeyManager.onEscape = { [weak self] in self?.dictationController.cancel() ?? false }
+        dictationController.onDictationEnded = { [weak self] in self?.hotkeyManager.resetGestureState() }
+
+        hotkeyManager.setDictationTrigger(preferences.dictationTrigger)
+        hotkeyManager.setDictationMode(preferences.dictationMode)
         shortcutCoordinator.start()
 
-        preferences.$dictationMode
-            .sink { [weak self] mode in
-                self?.hotkeyManager.setDictationMode(mode)
-                guard let self else { return }
-                self.updateShortcutPresentation(
-                    dictation: self.shortcutCoordinator.dictationShortcut,
-                    pasteLast: self.shortcutCoordinator.pasteLastShortcut
-                )
-            }
-            .store(in: &cancellables)
+        Publishers.CombineLatest(
+            preferences.$dictationTrigger,
+            preferences.$dictationMode
+        )
+        .sink { [weak self] trigger, mode in
+            guard let self else { return }
+            self.hotkeyManager.setDictationTrigger(trigger)
+            self.hotkeyManager.setDictationMode(mode)
+            self.updateShortcutPresentation(
+                dictation: self.shortcutCoordinator.dictationShortcut,
+                pasteLast: self.shortcutCoordinator.pasteLastShortcut
+            )
+        }
+        .store(in: &cancellables)
 
         Publishers.CombineLatest(
             shortcutCoordinator.$dictationShortcut,
@@ -69,6 +84,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         state.$lastTranscript
             .sink { [weak self] _ in self?.updatePasteLastAvailability() }
+            .store(in: &cancellables)
+
+        Publishers.CombineLatest(
+            modelManager.$installedPackIDs,
+            preferences.$languageCode
+        )
+        .sink { [weak self] _, _ in
+            self?.rebuildLanguageMenu()
+        }
+        .store(in: &cancellables)
+
+        preferences.$privateMode
+            .sink { [weak self] isPrivate in
+                self?.privateModeMenuItem?.state = isPrivate ? .on : .off
+            }
             .store(in: &cancellables)
 
         preferences.$microphonePreference
@@ -99,9 +129,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             .store(in: &cancellables)
 
-        pillController = DictationPillPanelController(state: state, preferences: preferences)
+        pillController = DictationPillPanelController(
+            state: state,
+            preferences: preferences,
+            onToggleDictation: { [weak self] in self?.dictationController.toggle() },
+            onCancelDictation: { [weak self] in _ = self?.dictationController.cancel() },
+            onOpenApp: { [weak self] in self?.showPrimaryWindow() }
+        )
 
         dictationController.prewarmAudio()
+        dictationController.preloadModel()
         DispatchQueue.main.async { [weak self] in self?.showPrimaryWindow() }
     }
 
@@ -123,15 +160,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         onboardingWindow?.orderOut(nil)
     }
 
+    func checkForUpdatesFromMenu() {
+        updateChecker.checkManually()
+    }
+
+    // MARK: - Menu Bar
+
     private func setupStatusItem() {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         item.button?.image = QuillStatusIcon.make()
         item.button?.imagePosition = .imageOnly
-        item.button?.toolTip = "Quill — Hold ⌥ Space to dictate"
+        item.button?.toolTip = "Quill — Hold fn to dictate"
         item.button?.setAccessibilityLabel("Quill")
 
         let menu = NSMenu()
-        let heading = NSMenuItem(title: "Quill", action: nil, keyEquivalent: "")
+        let heading = NSMenuItem(title: "Quill · Offline TinyASR", action: nil, keyEquivalent: "")
         heading.isEnabled = false
         menu.addItem(heading)
 
@@ -141,8 +184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let primary = NSMenuItem(title: "Start Dictation", action: #selector(toggleDictation), keyEquivalent: " ")
-        primary.keyEquivalentModifierMask = [.option]
+        let primary = NSMenuItem(title: "Start Dictation", action: #selector(toggleDictation), keyEquivalent: "")
         primary.target = self
         menu.addItem(primary)
         primaryMenuItem = primary
@@ -159,6 +201,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pasteLastMenuItem = pasteLast
 
         menu.addItem(.separator())
+
+        let languageParent = NSMenuItem(title: "Language", action: nil, keyEquivalent: "")
+        let languageSubmenu = NSMenu(title: "Language")
+        languageParent.submenu = languageSubmenu
+        menu.addItem(languageParent)
+        languageMenu = languageSubmenu
+        rebuildLanguageMenu()
+
+        let privateItem = NSMenuItem(
+            title: "Private Mode (Pause History)",
+            action: #selector(togglePrivateMode),
+            keyEquivalent: ""
+        )
+        privateItem.target = self
+        privateItem.state = preferences.privateMode ? .on : .off
+        menu.addItem(privateItem)
+        privateModeMenuItem = privateItem
+
+        menu.addItem(.separator())
+
         let settings = NSMenuItem(title: "Settings…", action: #selector(showPrimaryWindow), keyEquivalent: ",")
         settings.keyEquivalentModifierMask = [.command]
         settings.target = self
@@ -179,6 +241,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusItem = item
     }
 
+    private func rebuildLanguageMenu() {
+        guard let languageMenu else { return }
+        languageMenu.removeAllItems()
+
+        let autoItem = NSMenuItem(
+            title: "Auto-detect (TinyLID)",
+            action: #selector(selectLanguageFromMenu(_:)),
+            keyEquivalent: ""
+        )
+        autoItem.target = self
+        autoItem.representedObject = ""
+        autoItem.state = preferences.languageCode.isEmpty ? .on : .off
+        languageMenu.addItem(autoItem)
+
+        let installedLanguages = TinyASRCatalog.languages.filter { option in
+            guard let packID = option.packID else { return false }
+            return modelManager.installedPackIDs.contains(packID)
+        }
+
+        if !installedLanguages.isEmpty {
+            languageMenu.addItem(.separator())
+            for option in installedLanguages {
+                let label = option.nativeName.isEmpty || option.nativeName == option.title
+                    ? option.title
+                    : "\(option.title) (\(option.nativeName))"
+                let item = NSMenuItem(
+                    title: label,
+                    action: #selector(selectLanguageFromMenu(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.representedObject = option.code
+                item.state = preferences.languageCode == option.code ? .on : .off
+                languageMenu.addItem(item)
+            }
+        }
+    }
+
     private func updateStatusItem(for phase: DictationPhase, level: Double) {
         primaryMenuItem?.title = phase == .listening ? "Stop Dictation" : "Start Dictation"
         primaryMenuItem?.isEnabled = phase != .finalizing && phase != .inserting
@@ -193,6 +293,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             image = QuillStatusIcon.waveform(level: level)
         case .finalizing, .inserting:
             image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "Quill is finishing")
+        case .inserted:
+            image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "Quill inserted transcript")
         case .error:
             image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "Quill encountered an error")
         }
@@ -208,6 +310,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dictationController.pasteLastTranscript()
     }
 
+    @objc private func selectLanguageFromMenu(_ sender: NSMenuItem) {
+        guard let code = sender.representedObject as? String else { return }
+        preferences.languageCode = code
+    }
+
+    @objc private func togglePrivateMode() {
+        preferences.privateMode.toggle()
+    }
+
     private func updatePasteLastAvailability() {
         pasteLastMenuItem?.isEnabled = !state.lastTranscript.isEmpty && !state.phase.isActive
     }
@@ -216,16 +327,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dictation: KeyboardShortcut,
         pasteLast: KeyboardShortcut
     ) {
-        apply(dictation, to: primaryMenuItem)
+        if preferences.dictationTrigger == .customShortcut {
+            apply(dictation, to: primaryMenuItem)
+        } else {
+            primaryMenuItem?.keyEquivalent = ""
+            primaryMenuItem?.keyEquivalentModifierMask = []
+        }
         apply(pasteLast, to: pasteLastMenuItem)
-        let behavior = preferences.dictationMode == .pushToTalk ? "Hold" : "Press"
-        statusItem?.button?.toolTip = "Quill — \(behavior) \(dictation.title) to dictate"
+
+        let triggerLabel = preferences.activeTriggerTitle
+        let behavior: String
+        switch preferences.dictationMode {
+        case .hybrid:
+            behavior = "Hold \(triggerLabel) or double-tap"
+        case .pushToTalk:
+            behavior = "Hold \(triggerLabel)"
+        case .toggle:
+            behavior = "Press \(triggerLabel)"
+        }
+        statusItem?.button?.toolTip = "Quill — \(behavior) to dictate"
     }
 
     private func apply(_ shortcut: KeyboardShortcut, to item: NSMenuItem?) {
         item?.keyEquivalent = shortcut.menuKeyEquivalent ?? ""
         item?.keyEquivalentModifierMask = shortcut.modifiers.eventFlags
     }
+
+    // MARK: - Windows
 
     @objc func showPrimaryWindow() {
         dictationController.rememberInsertionTarget()
@@ -247,21 +375,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .environmentObject(preferences)
             .environmentObject(state)
             .environmentObject(stats)
-            .environmentObject(apiKeys)
+            .environmentObject(history)
+            .environmentObject(modelManager)
             .environmentObject(updateChecker)
             .environmentObject(shortcutCoordinator)
             .environmentObject(audioDevices)
-            .frame(width: 820, height: 590)
+            .frame(minWidth: 820, minHeight: 560)
+
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 820, height: 590),
-            styleMask: [.titled, .closable, .miniaturizable],
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 660),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Quill"
         window.isReleasedWhenClosed = false
+        window.isMovableByWindowBackground = false
         window.contentViewController = NSHostingController(rootView: view)
-        window.contentMinSize = NSSize(width: 760, height: 540)
+        window.contentMinSize = NSSize(width: 820, height: 560)
+        window.setContentSize(NSSize(width: 960, height: 660))
         settingsWindow = window
         presentCentered(window)
     }
@@ -280,34 +412,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
-        let view = OnboardingView { [weak self] in self?.finishOnboarding() }
+        let view = OnboardingView(controller: dictationController) { [weak self] in
+            self?.finishOnboarding()
+        }
         .environmentObject(preferences)
-        .environmentObject(apiKeys)
-        .frame(width: 640, height: 520)
+        .environmentObject(state)
+        .environmentObject(stats)
+        .environmentObject(history)
+        .environmentObject(modelManager)
+        .environmentObject(updateChecker)
+        .environmentObject(shortcutCoordinator)
+        .environmentObject(audioDevices)
+        .frame(width: 680, height: 560)
 
+        // Issue #3 fix: clean titled window with isMovableByWindowBackground = false
+        // so SwiftUI buttons always receive clicks immediately on macOS 14–27.
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 640, height: 520),
-            styleMask: [.titled, .closable, .fullSizeContentView],
+            contentRect: NSRect(x: 0, y: 0, width: 680, height: 560),
+            styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
         window.title = "Welcome to Quill"
         window.isReleasedWhenClosed = false
-        window.titlebarAppearsTransparent = true
-        window.titleVisibility = .hidden
-        window.isMovableByWindowBackground = true
+        window.isMovableByWindowBackground = false
         window.contentViewController = NSHostingController(rootView: view)
-        window.contentMinSize = NSSize(width: 640, height: 520)
-        window.contentMaxSize = NSSize(width: 640, height: 520)
-        window.setContentSize(NSSize(width: 640, height: 520))
+        window.contentMinSize = NSSize(width: 680, height: 560)
+        window.contentMaxSize = NSSize(width: 680, height: 560)
+        window.setContentSize(NSSize(width: 680, height: 560))
         onboardingWindow = window
         presentCentered(window)
     }
 
     private func finishOnboarding() {
         preferences.onboardingComplete = true
-
         onboardingWindow?.orderOut(nil)
+        dictationController.preloadModel()
         showSettings()
     }
 

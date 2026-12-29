@@ -5,6 +5,8 @@ import { QuillLogo } from "@/components/QuillLogo";
 
 const navigation = [
   { href: "/#how-it-works", label: "How it works" },
+  { href: "/#features", label: "Features" },
+  { href: "/#languages", label: "75 Languages" },
   { href: "/#privacy", label: "Privacy" },
   { href: "/blog", label: "Blog" },
 ];
@@ -29,7 +31,10 @@ export function SiteHeader() {
       </nav>
 
       <div className="header-actions">
-        <a className="header-download" href={latestDmgUrl} aria-label="Download the latest Quill DMG from GitHub">
+        <Link className="mobile-blog-link" href="/blog">
+          Blog
+        </Link>
+        <a className="header-download" href={latestDmgUrl} aria-label="Download the latest Quill 2.0 DMG from GitHub">
           Download <span aria-hidden="true">↓</span>
         </a>
         <a className="header-cta" href={siteConfig.repositoryUrl} aria-label="Star Quill on GitHub">
@@ -48,11 +53,12 @@ export function SiteFooter() {
         <QuillLogo />
         <span>Quill</span>
       </Link>
-      <p>Open-source voice typing for macOS.</p>
+      <p>100% offline, open-source voice typing for macOS — powered by Telegram TinyASR.</p>
       <div className="footer-links">
+        <Link href="/#languages">Languages</Link>
+        <Link href="/#privacy">Privacy</Link>
         <Link href="/blog">Blog</Link>
         <a href={siteConfig.repositoryUrl}>GitHub <span aria-hidden="true">↗</span></a>
-        <Link href="/#privacy">Privacy</Link>
         <a href={`${siteConfig.repositoryUrl}/blob/main/README.md`}>Docs</a>
       </div>
       <small>

@@ -3,7 +3,7 @@ import AVFoundation
 import CoreAudio
 import Foundation
 
-struct AudioChunkAccumulator {
+struct AudioChunkAccumulator: Sendable {
     private(set) var storage = Data()
     let chunkSize: Int
 
@@ -30,6 +30,46 @@ struct AudioChunkAccumulator {
     }
 }
 
+struct AudioFloatChunkAccumulator: Sendable {
+    private(set) var storage: [Float] = []
+    let chunkSize: Int
+
+    /// Defaults to 1,600 samples (100 ms at 16 kHz mono Float32) for low-latency TinyASR streaming.
+    init(chunkSize: Int = 1_600) {
+        precondition(chunkSize > 0)
+        self.chunkSize = chunkSize
+    }
+
+    mutating func append(_ samples: [Float]) -> [[Float]] {
+        guard !samples.isEmpty else { return [] }
+        storage.append(contentsOf: samples)
+        return drainCompleteChunks()
+    }
+
+    mutating func append(samples: UnsafePointer<Float>, count: Int) -> [[Float]] {
+        guard count > 0 else { return [] }
+        let buffer = UnsafeBufferPointer(start: samples, count: count)
+        storage.append(contentsOf: buffer)
+        return drainCompleteChunks()
+    }
+
+    mutating func flush() -> [Float]? {
+        guard !storage.isEmpty else { return nil }
+        let remainder = storage
+        storage.removeAll(keepingCapacity: true)
+        return remainder
+    }
+
+    private mutating func drainCompleteChunks() -> [[Float]] {
+        var chunks: [[Float]] = []
+        while storage.count >= chunkSize {
+            chunks.append(Array(storage.prefix(chunkSize)))
+            storage.removeFirst(chunkSize)
+        }
+        return chunks
+    }
+}
+
 enum AudioRecorderError: LocalizedError, Equatable {
     case unavailableInput
     case unsupportedFormat
@@ -49,6 +89,24 @@ enum AudioRecorderError: LocalizedError, Equatable {
 }
 
 enum AudioLevelMeter {
+    static func normalizedLevel(samples: UnsafePointer<Float>, count: Int) -> Double {
+        guard count > 0 else { return 0 }
+
+        let sampleStride = max(1, count / 256)
+        var sumOfSquares = 0.0
+        var sampledCount = 0
+        for index in stride(from: 0, to: count, by: sampleStride) {
+            let sample = Double(samples[index])
+            let clamped = sample.isFinite ? min(max(sample, -1.0), 1.0) : 0.0
+            sumOfSquares += clamped * clamped
+            sampledCount += 1
+        }
+
+        let rms = sqrt(sumOfSquares / Double(max(sampledCount, 1)))
+        let decibels = 20 * log10(max(rms, 0.0001))
+        return min(max((decibels + 50) / 42, 0), 1)
+    }
+
     static func normalizedLevel(samples: UnsafePointer<Int16>, count: Int) -> Double {
         guard count > 0 else { return 0 }
 
@@ -61,7 +119,7 @@ enum AudioLevelMeter {
             sampledCount += 1
         }
 
-        let rms = sqrt(sumOfSquares / Double(sampledCount))
+        let rms = sqrt(sumOfSquares / Double(max(sampledCount, 1)))
         let decibels = 20 * log10(max(rms, 0.0001))
         return min(max((decibels + 50) / 42, 0), 1)
     }
@@ -90,25 +148,42 @@ struct AudioLevelUpdateLimiter {
     }
 }
 
-final class AudioRecorder: @unchecked Sendable {
-    typealias ChunkHandler = @Sendable (Data) -> Void
+protocol AudioRecording: AnyObject, Sendable {
+    @discardableResult
+    func prewarm(microphone: MicrophonePreference?) throws -> AudioInputResolution
+    @discardableResult
+    func start(
+        microphone: MicrophonePreference?,
+        onChunk: @escaping AudioRecorder.ChunkHandler,
+        onLevel: @escaping AudioRecorder.LevelHandler,
+        onError: @escaping AudioRecorder.ErrorHandler
+    ) throws -> AudioInputResolution
+    func stop()
+}
+
+final class AudioRecorder: AudioRecording, @unchecked Sendable {
+    typealias ChunkHandler = @Sendable ([Float]) -> Void
     typealias LevelHandler = @Sendable (Double) -> Void
     typealias ErrorHandler = @Sendable (AudioRecorderError) -> Void
+
+    static let targetSampleRate: Double = 16_000
+    static let defaultChunkSampleCount: Int = 1_600 // 100 ms at 16 kHz
 
     private let engine: AVAudioEngine
     private let deviceProvider: any AudioInputDeviceProviding
     private var converter: AVAudioConverter?
-    private var accumulator = AudioChunkAccumulator()
+    private var accumulator = AudioFloatChunkAccumulator(chunkSize: defaultChunkSampleCount)
     private var chunkHandler: ChunkHandler?
     private var levelHandler: LevelHandler?
     private var errorHandler: ErrorHandler?
     private var configurationObserver: NSObjectProtocol?
     private var activeSelection: ActiveAudioInputSelection?
+    private var activeSessionToken: UInt64 = 0
     private var smoothedLevel = 0.0
     private var levelUpdateLimiter = AudioLevelUpdateLimiter()
     private let lock = NSLock()
     private let lifecycleLock = NSLock()
-    private let deliveryQueue = DispatchQueue(label: "com.quill.voice.audio-delivery")
+    private let deliveryQueue = DispatchQueue(label: "com.quill.voice.audio-delivery", qos: .userInitiated)
     private var running = false
 
     private struct PreparedInput {
@@ -173,7 +248,8 @@ final class AudioRecorder: @unchecked Sendable {
 
         let prepared = try prepareInput(microphone: microphone)
 
-        lock.withLock {
+        let sessionToken = lock.withLock { () -> UInt64 in
+            activeSessionToken &+= 1
             converter = prepared.converter
             chunkHandler = onChunk
             levelHandler = onLevel
@@ -181,8 +257,9 @@ final class AudioRecorder: @unchecked Sendable {
             activeSelection = prepared.selection
             smoothedLevel = 0
             levelUpdateLimiter.reset()
-            accumulator = AudioChunkAccumulator()
+            accumulator = AudioFloatChunkAccumulator(chunkSize: Self.defaultChunkSampleCount)
             running = true
+            return activeSessionToken
         }
 
         prepared.inputNode.installTap(onBus: 0, bufferSize: 1_024, format: prepared.inputFormat) { [weak self] buffer, _ in
@@ -210,12 +287,14 @@ final class AudioRecorder: @unchecked Sendable {
             object: engine,
             queue: .main
         ) { [weak self] _ in
-            self?.handleInputConfigurationChange()
+            self?.handleInputConfigurationChange(forToken: sessionToken)
         }
         // A bound audio unit does not follow later system-default changes, so
         // observe those directly as well as engine format/configuration changes.
         deviceProvider.startObserving { [weak self] in
-            DispatchQueue.main.async { self?.handleInputConfigurationChange() }
+            DispatchQueue.main.async {
+                self?.handleInputConfigurationChange(forToken: sessionToken)
+            }
         }
         return prepared.resolution
     }
@@ -235,8 +314,9 @@ final class AudioRecorder: @unchecked Sendable {
         }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        let delivery = lock.withLock { () -> (Data?, ChunkHandler?) in
+        let delivery = lock.withLock { () -> ([Float]?, ChunkHandler?) in
             running = false
+            activeSessionToken &+= 1
             let remainder = accumulator.flush()
             let handler = chunkHandler
             converter = nil
@@ -249,7 +329,7 @@ final class AudioRecorder: @unchecked Sendable {
             return (remainder, handler)
         }
         deliveryQueue.sync {
-            if let remainder = delivery.0 {
+            if let remainder = delivery.0, !remainder.isEmpty {
                 delivery.1?(remainder)
             }
         }
@@ -310,8 +390,8 @@ final class AudioRecorder: @unchecked Sendable {
 
     static func makeConverter(from inputFormat: AVAudioFormat) throws -> AVAudioConverter {
         guard let targetFormat = AVAudioFormat(
-            commonFormat: .pcmFormatInt16,
-            sampleRate: 16_000,
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: targetSampleRate,
             channels: 1,
             interleaved: false
         ), let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
@@ -321,15 +401,24 @@ final class AudioRecorder: @unchecked Sendable {
         return converter
     }
 
-    private func handleInputConfigurationChange() {
-        guard isRunning else { return }
-        if inputRouteIsUnchanged(), engine.isRunning {
-            QuillLogger.audio.debug("Ignoring audio configuration notification; input route is unchanged")
-            return
+    private func handleInputConfigurationChange(forToken token: UInt64) {
+        let errorHandlerToInvoke: ErrorHandler? = lifecycleLock.withLock {
+            let isMatchingActiveSession = lock.withLock {
+                running && activeSessionToken == token
+            }
+            guard isMatchingActiveSession else { return nil }
+
+            if inputRouteIsUnchanged(), engine.isRunning {
+                QuillLogger.audio.debug("Ignoring audio configuration notification; input route is unchanged")
+                return nil
+            }
+
+            let handler = lock.withLock { errorHandler }
+            stopLocked()
+            return handler
         }
-        let handler = lock.withLock { errorHandler }
-        stop()
-        handler?(.inputConfigurationChanged)
+
+        errorHandlerToInvoke?(.inputConfigurationChanged)
     }
 
     private func inputRouteIsUnchanged() -> Bool {
@@ -390,20 +479,20 @@ final class AudioRecorder: @unchecked Sendable {
             guard status != .error,
                   conversionError == nil,
                   outputBuffer.frameLength > 0,
-                  let samples = outputBuffer.int16ChannelData?.pointee else {
+                  let samples = outputBuffer.floatChannelData?.pointee else {
                 QuillLogger.audio.error("Audio conversion failed")
                 return
             }
 
+            let frameCount = Int(outputBuffer.frameLength)
             let rawLevel = AudioLevelMeter.normalizedLevel(
                 samples: samples,
-                count: Int(outputBuffer.frameLength)
+                count: frameCount
             )
             let smoothing = rawLevel > smoothedLevel ? 0.62 : 0.16
             smoothedLevel += (rawLevel - smoothedLevel) * smoothing
 
-            let data = Data(bytes: samples, count: Int(outputBuffer.frameLength) * MemoryLayout<Int16>.size)
-            let chunks = accumulator.append(data)
+            let chunks = accumulator.append(samples: samples, count: frameCount)
             let level = levelUpdateLimiter.shouldDeliver() ? smoothedLevel : nil
             guard level != nil || !chunks.isEmpty else { return }
             deliveryQueue.async {

@@ -1,80 +1,69 @@
 import AppKit
 import Foundation
 
-struct TranscriptionCompletionGate {
-    private(set) var activityEnded = false
-    private(set) var finalTranscriptReceived = false
-    private(set) var completionStarted = false
-
-    var isReady: Bool {
-        activityEnded && finalTranscriptReceived
-    }
-
-    mutating func markActivityEnded() {
-        activityEnded = true
-    }
-
-    mutating func receiveFinalTranscript() {
-        finalTranscriptReceived = true
-    }
-
-    mutating func beginCompletion() -> Bool {
-        guard isReady, !completionStarted else { return false }
-        completionStarted = true
-        return true
-    }
-}
-
 @MainActor
 final class DictationController {
-    private static let maximumBufferedAudioBytes = 16_000 * 2 * 30
+    private static let maximumBufferedSamples = 16_000 * 30 // 30 seconds at 16 kHz
 
     private let state: AppState
     private let preferences: AppPreferences
-    private let apiKeys: LocalAPIKeyStore
-    private let audioRecorder: AudioRecorder
-    private let insertionService: any TextInsertionServing
     private let stats: LocalStatsStore
+    private let history: DictationHistoryStore
+    private let modelManager: TinyASRModelManager
+    private let transcriber: any TinyASRTranscribing
+    private let audioRecorder: any AudioRecording
+    private let insertionService: any TextInsertionServing
+    private let requestMicrophoneAccess: @Sendable () async -> Bool
 
-    private let barkTranscriber: any BarkTranscribing
-    private var activeProvider: TranscriptionProvider = .gemini
-    private var barkAudio = Data()
-    private(set) var barkTranscriptionTask: Task<Void, Never>?
-    private var session: GeminiLiveSession?
-    private var sessionConnected = false
-    private var pendingAudio: [Data] = []
-    private var pendingAudioBytes = 0
-    private var shouldEndWhenConnected = false
-    private var completionGate = TranscriptionCompletionGate()
-    private var finalSegments: [String] = []
-    private var connectionTask: Task<Void, Never>?
+    var onDictationEnded: (() -> Void)?
+
+    private var activeSession: (any TinyASRSessionHandle)?
+    private var pendingChunks: [[Float]] = []
+    private var pendingSampleCount = 0
+    private var audioInputEnded = false
+    private var finalizationStarted = false
+    private var dictationStartUptime: TimeInterval?
+
+    private var sessionTask: Task<Void, Never>?
+    private var audioDrainTask: Task<Void, Never>?
     private(set) var completionTask: Task<Void, Never>?
     private var finalizationTimeoutTask: Task<Void, Never>?
+    private var insertedResetTask: Task<Void, Never>?
     private var errorResetTask: Task<Void, Never>?
     private var pasteTask: Task<Void, Never>?
+
     private(set) var sessionGeneration = UUID()
     private var insertionTarget: TextInsertionTarget?
+    private var localSandboxHandler: (@MainActor (String) -> Void)?
 
     init(
         state: AppState,
         preferences: AppPreferences,
         stats: LocalStatsStore,
-        apiKeys: LocalAPIKeyStore,
-        audioRecorder: AudioRecorder = AudioRecorder(),
+        history: DictationHistoryStore = .shared,
+        modelManager: TinyASRModelManager = .shared,
+        transcriber: any TinyASRTranscribing = TinyASREngine.shared,
+        audioRecorder: any AudioRecording = AudioRecorder(),
         insertionService: (any TextInsertionServing)? = nil,
-        barkTranscriber: any BarkTranscribing = BarkTranscriber.shared
+        requestMicrophoneAccess: @escaping @Sendable () async -> Bool = { await Permissions.requestMicrophoneAccess() }
     ) {
         self.state = state
         self.preferences = preferences
-        self.apiKeys = apiKeys
+        self.stats = stats
+        self.history = history
+        self.modelManager = modelManager
+        self.transcriber = transcriber
         self.audioRecorder = audioRecorder
         self.insertionService = insertionService ?? TextInsertionService()
-        self.stats = stats
-        self.barkTranscriber = barkTranscriber
+        self.requestMicrophoneAccess = requestMicrophoneAccess
     }
 
     func rememberInsertionTarget() {
         insertionService.rememberFrontmostTarget()
+    }
+
+    func setLocalSandboxHandler(_ handler: (@MainActor (String) -> Void)?) {
+        localSandboxHandler = handler
     }
 
     func prewarmAudio() {
@@ -90,16 +79,42 @@ final class DictationController {
         }
     }
 
-    func start() {
-        guard state.phase == .idle || isErrorPhase else { return }
-        resetSessionState()
-        activeProvider = preferences.transcriptionProvider
-        insertionTarget = insertionService.captureTarget()
-        state.resetTranscript()
-        state.phase = .listening
-        let generation = sessionGeneration
+    func preloadModel() {
+        guard modelManager.isReady else { return }
+        let transcriber = transcriber
+        Task.detached(priority: .utility) {
+            await transcriber.preloadDefaultModel()
+        }
+    }
 
-        connectionTask = Task { [weak self] in
+    func start(handsFree: Bool = false) {
+        if state.phase == .listening && handsFree && !state.isHandsFreeLocked {
+            state.isHandsFreeLocked = true
+            return
+        }
+        guard state.phase == .idle || isInsertedPhase || isErrorPhase else { return }
+
+        resetSessionState()
+
+        if localSandboxHandler != nil {
+            insertionTarget = nil
+            state.activeTargetAppName = "Quill Sandbox"
+            state.activeTargetBundleID = Bundle.main.bundleIdentifier ?? "com.quill.voice"
+        } else {
+            let target = insertionService.captureTarget()
+            insertionTarget = target
+            state.activeTargetAppName = target?.appName ?? ""
+            state.activeTargetBundleID = target?.bundleIdentifier ?? ""
+        }
+
+        state.resetTranscript()
+        state.isHandsFreeLocked = handsFree
+        state.phase = .listening
+        dictationStartUptime = ProcessInfo.processInfo.systemUptime
+        playFeedbackSound(named: "Tink", volume: 0.18)
+
+        let generation = sessionGeneration
+        sessionTask = Task { [weak self] in
             await self?.beginSession(generation: generation)
         }
     }
@@ -108,18 +123,25 @@ final class DictationController {
         guard state.phase == .listening else { return }
         state.phase = .finalizing
         state.audioLevel = 0
+        state.isHandsFreeLocked = false
+        playFeedbackSound(named: "Pop", volume: 0.15)
+
         let generation = sessionGeneration
         audioRecorder.stop()
 
-        // Audio callbacks use the main queue. Enqueuing the end marker on that same
-        // queue guarantees every chunk produced before stop is handled first.
+        // Audio callbacks dispatch via DispatchQueue.main.async; enqueuing the end marker
+        // on the same queue guarantees every flushed chunk is appended before finishing.
         DispatchQueue.main.async { [weak self] in
-            self?.finishAudioInput(generation: generation)
+            self?.markAudioInputEnded(generation: generation)
         }
     }
 
     func toggle() {
-        state.phase == .listening ? stop() : start()
+        if state.phase == .listening {
+            stop()
+        } else {
+            start(handsFree: true)
+        }
     }
 
     func pasteLastTranscript() {
@@ -127,6 +149,18 @@ final class DictationController {
         let transcript = state.lastTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !transcript.isEmpty else {
             fail("No recent transcript to paste.")
+            return
+        }
+        pasteText(transcript)
+    }
+
+    func pasteText(_ text: String) {
+        guard !state.phase.isActive else { return }
+        let transcript = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !transcript.isEmpty else { return }
+
+        if let sandboxHandler = localSandboxHandler {
+            sandboxHandler(transcript)
             return
         }
 
@@ -155,50 +189,54 @@ final class DictationController {
     func cancel() -> Bool {
         guard state.phase.isActive else { return false }
         audioRecorder.stop()
-        let activeSession = session
+        let sessionToCancel = activeSession
         resetSessionState()
-        if let activeSession { Task { await activeSession.disconnect() } }
+        if let sessionToCancel {
+            Task { await sessionToCancel.cancel() }
+        }
         state.phase = .idle
         state.interimTranscript = ""
+        state.committedTranscript = ""
+        state.isHandsFreeLocked = false
+        onDictationEnded?()
         return true
     }
+
+    // MARK: - Session Lifecycle
 
     private var isErrorPhase: Bool {
         if case .error = state.phase { return true }
         return false
     }
 
+    private var isInsertedPhase: Bool {
+        if case .inserted = state.phase { return true }
+        return false
+    }
+
     private func beginSession(generation: UUID) async {
         do {
-            let apiKey = apiKeys.value() ?? ""
-            if activeProvider == .gemini {
-                guard !apiKey.isEmpty else {
-                    throw GeminiLiveError.server("Add your Gemini API key in Models.")
-                }
-                guard !preferences.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw GeminiLiveError.server("Enter a Gemini model in Models.")
-                }
-            } else {
-                guard BarkModelManager.isSupported else { throw BarkError.unsupported }
-                guard BarkModelManager.shared.isReady, BarkModelFiles.isInstalled else { throw BarkError.modelNotInstalled }
+            if transcriber is TinyASREngine && !modelManager.isReady {
+                throw TinyASRError.modelNotInstalled
             }
 
-            let microphoneAllowed = await Permissions.requestMicrophoneAccess()
+            let microphoneAllowed = await requestMicrophoneAccess()
             guard microphoneAllowed else {
                 throw AudioRecorderError.unavailableInput
             }
-            guard generation == sessionGeneration, state.phase == .listening else {
-                if generation == sessionGeneration, state.phase == .finalizing {
-                    fail("Microphone setup finished after the shortcut was released. Hold the shortcut and try again.")
-                }
+
+            guard generation == sessionGeneration else { return }
+            if state.phase == .finalizing {
+                fail("Microphone setup finished after the trigger was released. Try speaking again.")
                 return
             }
+            guard state.phase == .listening else { return }
 
             try audioRecorder.start(
                 microphone: preferences.microphonePreference,
-                onChunk: { [weak self] data in
+                onChunk: { [weak self] samples in
                     DispatchQueue.main.async {
-                        self?.receiveAudio(data, generation: generation)
+                        self?.receiveAudio(samples, generation: generation)
                     }
                 },
                 onLevel: { [weak self] level in
@@ -214,42 +252,19 @@ final class DictationController {
                 }
             )
 
-            // Bark consumes the complete in-memory recording after the stop marker.
-            // It does not open a network session or require an API key.
-            guard activeProvider == .gemini else { return }
-
-            let liveSession = GeminiLiveSession()
-            session = liveSession
-            let configuration = GeminiLiveSession.Configuration(
-                apiKey: apiKey,
-                model: preferences.model.trimmingCharacters(in: .whitespacesAndNewlines),
-                transcriptionMode: preferences.transcriptionMode,
-                languageCode: preferences.languageCode,
-                vocabulary: preferences.vocabulary
-            )
-
-            try await liveSession.connect(configuration: configuration) { [weak self] event in
-                Task { @MainActor in self?.receive(event, generation: generation) }
-            }
+            let config = makeSessionConfig()
+            let liveSession = try await transcriber.startSession(config: config)
             guard generation == sessionGeneration else {
-                await liveSession.disconnect()
+                await liveSession.cancel()
                 return
             }
 
-            sessionConnected = true
-            if !liveSession.enqueueActivityStart() {
-                throw GeminiLiveError.sendQueueFull
-            }
-            for chunk in pendingAudio {
-                guard liveSession.enqueueAudio(chunk) else { throw GeminiLiveError.sendQueueFull }
-            }
-            pendingAudio.removeAll(keepingCapacity: true)
-            pendingAudioBytes = 0
+            activeSession = liveSession
 
-            // finishAudioInput is queued behind every audio callback on the main
-            // queue. Only end here when that ordered marker has already run.
-            if shouldEndWhenConnected {
-                endAudioInput(on: liveSession)
+            if !pendingChunks.isEmpty {
+                scheduleAudioDrain(generation: generation)
+            } else if audioInputEnded && state.phase == .finalizing {
+                finalizeSession(generation: generation)
             }
         } catch is CancellationError {
             return
@@ -259,29 +274,41 @@ final class DictationController {
         }
     }
 
-    private func receiveAudio(_ data: Data, generation: UUID) {
+    private func makeSessionConfig() -> TinyASRSessionConfig {
+        let dictionaryTerms = preferences.dictionary
+            .prefix(40)
+            .map { $0.term.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let snippetCues = preferences.snippets
+            .filter(\.isEnabled)
+            .prefix(15)
+            .map { $0.cue.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let contextDescription = (dictionaryTerms + snippetCues).joined(separator: ", ")
+        let categoryTitle = AppCategory.classify(bundleID: state.activeTargetBundleID).title
+
+        return TinyASRSessionConfig(
+            preferredLanguageCode: preferences.languageCode,
+            contextTitle: state.activeTargetAppName,
+            contextDescription: contextDescription,
+            contextCaption: categoryTitle,
+            enableParagraphs: preferences.enableParagraphFormatting,
+            beamWidth: 4
+        )
+    }
+
+    private func receiveAudio(_ samples: [Float], generation: UUID) {
         guard generation == sessionGeneration,
-              !completionGate.activityEnded,
+              !audioInputEnded,
+              !samples.isEmpty,
               state.phase == .listening || state.phase == .finalizing else { return }
 
-        if activeProvider == .bark {
-            guard barkAudio.count + data.count <= BarkTranscriber.maximumAudioBytes else {
-                fail(BarkError.recordingTooLong.localizedDescription)
-                return
-            }
-            barkAudio.append(data)
-        } else if sessionConnected, let session {
-            guard session.enqueueAudio(data) else {
-                fail(GeminiLiveError.sendQueueFull.localizedDescription)
-                return
-            }
-        } else {
-            pendingAudio.append(data)
-            pendingAudioBytes += data.count
-            while pendingAudioBytes > Self.maximumBufferedAudioBytes, !pendingAudio.isEmpty {
-                pendingAudioBytes -= pendingAudio.removeFirst().count
-            }
+        pendingChunks.append(samples)
+        pendingSampleCount += samples.count
+        while pendingSampleCount > Self.maximumBufferedSamples, !pendingChunks.isEmpty {
+            pendingSampleCount -= pendingChunks.removeFirst().count
         }
+        scheduleAudioDrain(generation: generation)
     }
 
     private func receiveAudioLevel(_ level: Double, generation: UUID) {
@@ -289,155 +316,227 @@ final class DictationController {
         state.audioLevel = level
     }
 
-    private func finishAudioInput(generation: UUID) {
-        guard generation == sessionGeneration,
-              state.phase == .finalizing,
-              !completionGate.activityEnded else { return }
-        if activeProvider == .bark {
-            finishBarkAudio(generation: generation)
-            return
-        }
-        guard sessionConnected, let session else {
-            shouldEndWhenConnected = true
-            return
-        }
-        endAudioInput(on: session)
-    }
+    private func scheduleAudioDrain(generation: UUID) {
+        guard audioDrainTask == nil,
+              let session = activeSession,
+              !pendingChunks.isEmpty else { return }
 
-    func finishBarkAudio(generation: UUID) {
-        guard generation == sessionGeneration, state.phase == .finalizing, !completionGate.activityEnded else { return }
-        completionGate.markActivityEnded()
-        let audio = barkAudio
-        barkAudio = Data()
-        let transcriber = barkTranscriber
-        // Core ML may specialize the encoder again after an app or OS restart.
-        // Escape remains available while that first local inference is loading.
-        startFinalizationTimeout(seconds: 600)
-        barkTranscriptionTask = Task { [weak self] in
-            do {
-                let text = try await transcriber.transcribe(pcm: audio)
-                try Task.checkCancellation()
-                guard let self, generation == self.sessionGeneration else { return }
-                self.receive(.final(text), generation: generation)
-            } catch is CancellationError {
-                return
-            } catch {
-                guard let self, generation == self.sessionGeneration else { return }
-                self.fail(error.localizedDescription)
+        audioDrainTask = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled,
+                  generation == self.sessionGeneration,
+                  !self.pendingChunks.isEmpty {
+                let chunk = self.pendingChunks.removeFirst()
+                self.pendingSampleCount = max(0, self.pendingSampleCount - chunk.count)
+                if let event = await session.pushAudio(chunk) {
+                    guard !Task.isCancelled, generation == self.sessionGeneration else { return }
+                    self.applyStreamEvent(event, generation: generation)
+                }
+            }
+            guard generation == self.sessionGeneration else { return }
+            self.audioDrainTask = nil
+            if self.audioInputEnded && self.state.phase == .finalizing {
+                self.finalizeSession(generation: generation)
             }
         }
     }
 
-    func endAudioInput(on session: GeminiLiveSession) {
-        guard !completionGate.activityEnded else { return }
-        guard session.enqueueActivityEnd() else {
-            fail(GeminiLiveError.sendQueueFull.localizedDescription)
-            return
-        }
-        completionGate.markActivityEnded()
-        startFinalizationTimeout()
-        // A finalized transcript can arrive before the queued stop marker.
-        // Preserve it while still waiting for all recorded audio to be sent.
-        if completionGate.isReady {
-            scheduleCompletion()
-        }
-    }
-
-    func receive(_ event: GeminiLiveSession.Event, generation: UUID) {
+    private func applyStreamEvent(_ event: TinyASRStreamEvent, generation: UUID) {
         guard generation == sessionGeneration,
               state.phase == .listening || state.phase == .finalizing else { return }
 
         switch event {
-        case .interim(let text):
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            state.interimTranscript = (finalSegments + (trimmed.isEmpty ? [] : [trimmed])).joined(separator: " ")
-        case .final(let text):
-            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            completionGate.receiveFinalTranscript()
-            if !trimmed.isEmpty {
-                finalSegments.append(trimmed)
-                state.interimTranscript = finalSegments.joined(separator: " ")
+        case .partial(let committed, let open, let tail):
+            state.committedTranscript = committed
+            let liveTail = [open, tail]
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+            state.interimTranscript = liveTail
+        case .committed(let text):
+            state.committedTranscript = text
+            state.interimTranscript = ""
+        case .final(let text, let detectedLanguage):
+            state.committedTranscript = text
+            state.interimTranscript = ""
+            if !detectedLanguage.isEmpty {
+                state.lastDetectedLanguage = detectedLanguage
             }
-            scheduleCompletion(immediately: trimmed.isEmpty)
-        case .turnComplete:
-            // Input transcription is independent of model-turn completion and
-            // may arrive later, including an empty final for a silent utterance.
-            break
-        case .error(let message):
-            fail(message)
         }
     }
 
-    private func scheduleCompletion(immediately: Bool = false) {
-        guard state.phase == .finalizing, completionGate.isReady else { return }
-        completionTask?.cancel()
-        let generation = sessionGeneration
+    private func markAudioInputEnded(generation: UUID) {
+        guard generation == sessionGeneration,
+              state.phase == .finalizing,
+              !audioInputEnded else { return }
+        audioInputEnded = true
+
+        guard activeSession != nil else { return }
+        if !pendingChunks.isEmpty {
+            scheduleAudioDrain(generation: generation)
+        } else if audioDrainTask == nil {
+            finalizeSession(generation: generation)
+        }
+    }
+
+    private func finalizeSession(generation: UUID) {
+        guard generation == sessionGeneration,
+              state.phase == .finalizing,
+              !finalizationStarted,
+              let session = activeSession else { return }
+
+        finalizationStarted = true
+        let target = insertionTarget
+        let targetAppName = state.activeTargetAppName
+        let targetBundleID = state.activeTargetBundleID
+        let durationSeconds = dictationStartUptime.map {
+            max(0, ProcessInfo.processInfo.systemUptime - $0)
+        } ?? 0
+
+        startFinalizationTimeout(seconds: 30, generation: generation)
+
         completionTask = Task { [weak self] in
-            if !immediately {
-                do {
-                    try await Task.sleep(for: .milliseconds(300))
-                } catch {
+            guard let self else { return }
+            do {
+                let result = try await session.finish()
+                try Task.checkCancellation()
+                guard generation == self.sessionGeneration else { return }
+                self.activeSession = nil
+                self.finalizationTimeoutTask?.cancel()
+
+                let rawText = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                let detectedLanguage = result.languageCode.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !detectedLanguage.isEmpty {
+                    self.state.lastDetectedLanguage = detectedLanguage
+                }
+                guard !rawText.isEmpty else {
+                    self.finishAndReturnToIdle()
                     return
                 }
+
+                let (resolvedStyle, customRule) = self.preferences.resolvedStyle(forBundleID: targetBundleID)
+                let context = TranscriptFormatter.FormattingContext(
+                    style: resolvedStyle,
+                    dictionary: self.preferences.dictionary,
+                    snippets: self.preferences.snippets,
+                    customRule: customRule,
+                    enableSmartCleanup: self.preferences.enableSmartCleanup
+                )
+                let formatted = TranscriptFormatter.format(rawText, context: context)
+                guard !formatted.isEmpty else {
+                    self.finishAndReturnToIdle()
+                    return
+                }
+
+                self.state.phase = .inserting
+                let effectiveLanguage = detectedLanguage.isEmpty ? self.preferences.languageCode : detectedLanguage
+
+                if let sandboxHandler = self.localSandboxHandler {
+                    sandboxHandler(formatted)
+                    self.recordCompletedDictation(
+                        raw: rawText,
+                        formatted: formatted,
+                        targetAppName: targetAppName,
+                        targetBundleID: targetBundleID,
+                        languageCode: effectiveLanguage,
+                        style: resolvedStyle,
+                        durationSeconds: durationSeconds
+                    )
+                    self.showInsertedAndReturnToIdle(formatted)
+                    return
+                }
+
+                do {
+                    try await self.insertionService.insert(
+                        formatted,
+                        mode: self.preferences.insertionMode,
+                        target: target
+                    )
+                    try Task.checkCancellation()
+                    guard generation == self.sessionGeneration else { return }
+
+                    self.recordCompletedDictation(
+                        raw: rawText,
+                        formatted: formatted,
+                        targetAppName: targetAppName,
+                        targetBundleID: targetBundleID,
+                        languageCode: effectiveLanguage,
+                        style: resolvedStyle,
+                        durationSeconds: durationSeconds
+                    )
+                    self.showInsertedAndReturnToIdle(formatted)
+                } catch TextInsertionError.targetUnavailableCopiedToClipboard {
+                    guard !Task.isCancelled, generation == self.sessionGeneration else { return }
+                    self.recordCompletedDictation(
+                        raw: rawText,
+                        formatted: formatted,
+                        targetAppName: targetAppName,
+                        targetBundleID: targetBundleID,
+                        languageCode: effectiveLanguage,
+                        style: resolvedStyle,
+                        durationSeconds: durationSeconds
+                    )
+                    self.fail(TextInsertionError.targetUnavailableCopiedToClipboard.localizedDescription)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, generation == self.sessionGeneration else { return }
+                self.fail(self.friendlyMessage(for: error))
             }
-            guard let self, !Task.isCancelled, generation == self.sessionGeneration else { return }
-            await self.completeTranscription()
         }
     }
 
-    private func completeTranscription() async {
-        // Multiple final events can race after the debounce. Claim completion
-        // synchronously before disconnecting so only one task can ever insert.
-        guard state.phase == .finalizing, completionGate.beginCompletion() else { return }
-        state.phase = .inserting
-        finalizationTimeoutTask?.cancel()
-        let generation = sessionGeneration
-        let target = insertionTarget
-        let mode = preferences.insertionMode
-        let transcript = finalSegments.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !transcript.isEmpty else {
-            // An explicitly empty final transcript acknowledges a silent utterance.
-            finishAndReturnToIdle()
-            return
-        }
-
-        let completedSession = session
-        session = nil
-        if let completedSession { await completedSession.disconnect() }
-
-        do {
-            try Task.checkCancellation()
-            guard generation == sessionGeneration else { return }
-            try await insertionService.insert(
-                transcript,
-                mode: mode,
-                target: target
-            )
-            try Task.checkCancellation()
-            guard generation == sessionGeneration else { return }
-            recordCompletedTranscript(transcript)
-            finishAndReturnToIdle()
-        } catch is CancellationError {
-            return
-        } catch TextInsertionError.targetUnavailableCopiedToClipboard {
-            guard !Task.isCancelled, generation == sessionGeneration else { return }
-            recordCompletedTranscript(transcript)
-            fail(TextInsertionError.targetUnavailableCopiedToClipboard.localizedDescription)
-        } catch {
-            guard !Task.isCancelled, generation == sessionGeneration else { return }
-            fail(error.localizedDescription)
-        }
-    }
-
-    private func recordCompletedTranscript(_ transcript: String) {
-        state.lastTranscript = transcript
-        stats.record(transcript: transcript)
+    private func recordCompletedDictation(
+        raw: String,
+        formatted: String,
+        targetAppName: String,
+        targetBundleID: String,
+        languageCode: String,
+        style: WritingStyle,
+        durationSeconds: Double
+    ) {
+        state.lastRawTranscript = raw
+        state.lastTranscript = formatted
+        state.committedTranscript = ""
         state.interimTranscript = ""
+        stats.record(transcript: formatted, durationSeconds: durationSeconds)
+
+        if preferences.saveHistory && !preferences.privateMode {
+            let record = DictationRecord(
+                rawText: raw,
+                formattedText: formatted,
+                targetAppName: targetAppName.isEmpty ? "Unknown App" : targetAppName,
+                targetAppBundleID: targetBundleID,
+                languageCode: languageCode,
+                style: style,
+                durationSeconds: durationSeconds
+            )
+            history.add(record)
+        }
     }
 
-    private func startFinalizationTimeout(seconds: Int = 8) {
+    private func showInsertedAndReturnToIdle(_ text: String) {
+        resetSessionState()
+        state.phase = .inserted(text)
+        onDictationEnded?()
+
+        let insertedGeneration = sessionGeneration
+        insertedResetTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(1_200))
+            } catch {
+                return
+            }
+            guard let self,
+                  insertedGeneration == self.sessionGeneration,
+                  case .inserted = self.state.phase else { return }
+            self.state.phase = .idle
+        }
+    }
+
+    private func startFinalizationTimeout(seconds: Int, generation: UUID) {
         finalizationTimeoutTask?.cancel()
-        let generation = sessionGeneration
         finalizationTimeoutTask = Task { [weak self] in
             do {
                 try await Task.sleep(for: .seconds(seconds))
@@ -445,27 +544,32 @@ final class DictationController {
                 return
             }
             guard let self, generation == self.sessionGeneration else { return }
-            self.fail(self.activeProvider == .bark
-                ? "Local transcription timed out. Try a shorter recording."
-                : "Transcription timed out. Check your connection and try again.")
+            self.fail("Local transcription timed out. Try a shorter recording.")
         }
     }
 
     private func finishAndReturnToIdle() {
-        let activeSession = session
+        let sessionToCancel = activeSession
         resetSessionState()
-        if let activeSession { Task { await activeSession.disconnect() } }
+        if let sessionToCancel {
+            Task { await sessionToCancel.cancel() }
+        }
         state.phase = .idle
+        onDictationEnded?()
     }
 
     private func fail(_ message: String) {
         audioRecorder.stop()
-        let activeSession = session
+        let sessionToCancel = activeSession
         resetSessionState()
-        if let activeSession { Task { await activeSession.disconnect() } }
+        if let sessionToCancel {
+            Task { await sessionToCancel.cancel() }
+        }
         state.lastError = message
         state.audioLevel = 0
+        state.isHandsFreeLocked = false
         state.phase = .error(message)
+        onDictationEnded?()
 
         let errorGeneration = sessionGeneration
         errorResetTask = Task { [weak self] in
@@ -482,29 +586,39 @@ final class DictationController {
     }
 
     private func resetSessionState() {
-        barkTranscriptionTask?.cancel()
-        barkTranscriptionTask = nil
-        barkAudio = Data()
-        connectionTask?.cancel()
+        sessionTask?.cancel()
+        audioDrainTask?.cancel()
         completionTask?.cancel()
         finalizationTimeoutTask?.cancel()
+        insertedResetTask?.cancel()
         errorResetTask?.cancel()
         pasteTask?.cancel()
-        connectionTask = nil
+
+        sessionTask = nil
+        audioDrainTask = nil
         completionTask = nil
         finalizationTimeoutTask = nil
+        insertedResetTask = nil
         errorResetTask = nil
         pasteTask = nil
-        session = nil
-        sessionConnected = false
-        pendingAudio.removeAll(keepingCapacity: true)
-        pendingAudioBytes = 0
-        shouldEndWhenConnected = false
-        completionGate = TranscriptionCompletionGate()
-        finalSegments.removeAll(keepingCapacity: true)
+
+        activeSession = nil
+        pendingChunks.removeAll(keepingCapacity: true)
+        pendingSampleCount = 0
+        audioInputEnded = false
+        finalizationStarted = false
+        dictationStartUptime = nil
         insertionTarget = nil
         state.audioLevel = 0
         sessionGeneration = UUID()
+    }
+
+    private func playFeedbackSound(named name: String, volume: Float) {
+        guard preferences.soundEffectsEnabled,
+              ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+        guard let sound = NSSound(named: NSSound.Name(name)) else { return }
+        sound.volume = volume
+        sound.play()
     }
 
     private func friendlyMessage(for error: Error) -> String {
@@ -512,6 +626,9 @@ final class DictationController {
             return Permissions.microphoneStatus == .denied
                 ? "Quill needs Microphone access. Open System Settings → Privacy & Security → Microphone."
                 : recorderError.localizedDescription
+        }
+        if let tinyError = error as? TinyASRError, tinyError == .modelNotInstalled {
+            return "Download the TinyASR voice model in Languages to start dictating."
         }
         return error.localizedDescription
     }

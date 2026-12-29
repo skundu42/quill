@@ -220,7 +220,9 @@ final class AudioInputDeviceCatalog: ObservableObject {
         self.provider = provider
         refresh()
         provider.startObserving { [weak self] in
-            Task { @MainActor in self?.refresh() }
+            DispatchQueue.main.async {
+                self?.refresh()
+            }
         }
     }
 
