@@ -38,7 +38,7 @@ final class DictationHistoryStoreTests: XCTestCase {
         XCTAssertTrue(store.records.isEmpty)
 
         let first = makeRecord(raw: "um first note", formatted: "First note.", appName: "Notes", language: "en")
-        let second = makeRecord(raw: "second note", formatted: "Second note.", appName: "Slack", language: "hi")
+        let second = makeRecord(raw: "Second note.", formatted: "Second note.", appName: "Slack", language: "hi")
 
         store.add(first)
         store.add(second)

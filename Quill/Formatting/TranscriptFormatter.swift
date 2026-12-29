@@ -524,11 +524,20 @@ struct TranscriptFormatter {
                 break
             }
 
-            if marker == "first" || marker == "second" || marker == "third" {
+            if marker == "first" || marker == "second" || marker == "third" || marker == "fourth" || marker == "fifth" {
                 let before = input[..<fullRange.lowerBound].trimmingCharacters(in: .whitespaces)
                 if let lastWord = before.split(whereSeparator: { $0.isWhitespace }).last?.lowercased(),
-                   ["the", "a", "an", "my", "our", "your", "his", "her", "their", "its", "this", "that"].contains(lastWord) {
+                   ["the", "a", "an", "my", "our", "your", "his", "her", "their", "its", "this", "that", "real", "other", "next", "new", "same", "only", "very", "every", "each", "another"].contains(lastWord) {
                     return nil
+                }
+                if let previous = found.last {
+                    let between = input[previous.range.upperBound..<fullRange.lowerBound].trimmingCharacters(in: .whitespaces)
+                    if let lastSentenceEnd = between.lastIndex(where: { ".!?".contains($0) }) {
+                        let afterBreak = between[between.index(after: lastSentenceEnd)...].trimmingCharacters(in: .whitespaces)
+                        if !afterBreak.isEmpty {
+                            return nil
+                        }
+                    }
                 }
             }
 
@@ -604,7 +613,10 @@ struct TranscriptFormatter {
                 let second = String(text[secondRange])
                 let ext = text[extRange].lowercased()
 
-                if developerFilePrefixStopwords.contains(first.lowercased()) {
+                if developerFilePrefixStopwords.contains(second.lowercased()) {
+                    let replacement = "\(first) \(second) .\(ext)"
+                    text.replaceSubrange(full, with: replacement)
+                } else if developerFilePrefixStopwords.contains(first.lowercased()) {
                     // Only combine the second word with the extension (e.g. "open main dot swift" -> "open main.swift").
                     let replacement = "\(first) \(second).\(ext)"
                     text.replaceSubrange(full, with: replacement)
