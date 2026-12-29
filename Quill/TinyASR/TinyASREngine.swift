@@ -6,6 +6,7 @@ import Foundation
 enum TinyASRError: LocalizedError, Equatable {
     case modelNotInstalled
     case languagePackNotInstalled(String)
+    case detectedUninstalledLanguage(language: String, packName: String)
     case modelLoadFailed(String)
     case sessionCreationFailed(String)
     case recordingTooLong
@@ -17,6 +18,8 @@ enum TinyASRError: LocalizedError, Equatable {
             "TinyASR speech models are not installed yet. Download a language pack in Quill Settings."
         case .languagePackNotInstalled(let language):
             "The TinyASR language pack for '\(language)' is not installed."
+        case .detectedUninstalledLanguage(let language, let packName):
+            "Heard \(language), but the \(packName) pack isn't installed. Download it in Quill → Languages."
         case .modelLoadFailed(let reason):
             "Unable to load TinyASR model: \(reason)"
         case .sessionCreationFailed(let reason):
@@ -30,8 +33,8 @@ enum TinyASRError: LocalizedError, Equatable {
 }
 
 enum TinyASRStreamEvent: Equatable, Sendable {
-    case partial(committed: String, open: String, tail: String)
-    case committed(String)
+    case partial(committed: String, open: String, tail: String, detectedLanguage: String? = nil)
+    case committed(String, detectedLanguage: String? = nil)
     case final(text: String, detectedLanguage: String)
 }
 
@@ -121,10 +124,14 @@ private final class LoadedASRModelBox: @unchecked Sendable {
 
 private final class LoadedLIDModelBox: @unchecked Sendable {
     let pointer: OpaquePointer
+    let languages: [String]
+    let hasVAD: Bool
     private let inferenceQueue: DispatchQueue
 
-    init(pointer: OpaquePointer, inferenceQueue: DispatchQueue) {
+    init(pointer: OpaquePointer, languages: [String], hasVAD: Bool, inferenceQueue: DispatchQueue) {
         self.pointer = pointer
+        self.languages = languages
+        self.hasVAD = hasVAD
         self.inferenceQueue = inferenceQueue
     }
 
@@ -192,8 +199,13 @@ final class TinyASREngine: TinyASRTranscribing, @unchecked Sendable {
             )
 
             let lidBox: LoadedLIDModelBox?
-            if autoDetectCandidates.count > 1 && assets.hasLID {
-                lidBox = self.loadOrFetchLID(assets: assets)
+            if !autoDetectCandidates.isEmpty {
+                if assets.hasLID {
+                    lidBox = self.loadOrFetchLID(assets: assets)
+                } else {
+                    QuillLogger.audio.warning("Auto-detect requested but tinylid.bin is missing at \(assets.lidURL.path)")
+                    lidBox = nil
+                }
             } else {
                 lidBox = nil
             }
@@ -362,20 +374,41 @@ final class TinyASREngine: TinyASRTranscribing, @unchecked Sendable {
             return nil
         }
 
+        var vadAttached = false
         if assets.hasVAD, let vadData = try? Data(contentsOf: assets.vadURL), !vadData.isEmpty {
             let vadStatus: Int32 = vadData.withUnsafeBytes { rawBuffer in
                 guard let base = rawBuffer.bindMemory(to: UInt8.self).baseAddress else { return -1 }
                 return tinylid_set_vad(pointer, base, rawBuffer.count)
             }
-            if vadStatus != 0 {
+            if vadStatus == 0 {
+                vadAttached = true
+            } else {
                 QuillLogger.audio.warning("Unable to attach Silero VAD to TinyLID")
             }
         }
 
+        let languageCount = tinylid_num_languages(pointer)
+        var languages: [String] = []
+        languages.reserveCapacity(Int(languageCount))
+        for index in 0..<languageCount {
+            if let langPtr = tinylid_language(pointer, index) {
+                languages.append(String(cString: langPtr))
+            } else {
+                languages.append("")
+            }
+        }
+
         tinylid_set_parallel_for(pointer, tinylidGCDParallelFor, nil, threadCount)
-        let box = LoadedLIDModelBox(pointer: pointer, inferenceQueue: inferenceQueue)
+        let box = LoadedLIDModelBox(
+            pointer: pointer,
+            languages: languages,
+            hasVAD: vadAttached,
+            inferenceQueue: inferenceQueue
+        )
         cachedLID = box
-        QuillLogger.audio.info("Loaded TinyLID model with \(self.threadCount) threads")
+        QuillLogger.audio.info(
+            "Loaded TinyLID model (\(languages.count) classes, vad=\(vadAttached)) with \(self.threadCount) threads"
+        )
         return box
     }
 
@@ -392,20 +425,12 @@ final class TinyASREngine: TinyASRTranscribing, @unchecked Sendable {
             return (resolved.packID, resolved.canonicalLanguageCode, [])
         }
 
-        // Auto-detect mode: build deduplicated candidate language list across all installed packs.
-        var candidates: [String] = []
-        var seenLowercased = Set<String>()
+        // Auto-detect mode: deduplicate candidates by distinct spoken TinyLID class across installed packs.
+        let candidates = TinyLIDAutoDetector.deduplicatedCandidates(
+            installedPackIDs: assets.installedPackIDs
+        )
 
-        for pack in TinyASRCatalog.packs where assets.installedPackIDs.contains(pack.id) {
-            for code in pack.languageCodes {
-                let key = code.lowercased()
-                if seenLowercased.insert(key).inserted {
-                    candidates.append(code)
-                }
-            }
-        }
-
-        // Pick starting language: last detected -> English -> first available candidate.
+        // Pick starting language: last reliably detected -> English -> first available candidate.
         if let last = lastDetectedLanguageCode,
            let resolved = resolveInstalledPack(forLanguageCode: last, assets: assets) {
             return (resolved.packID, resolved.canonicalLanguageCode, candidates)
@@ -520,11 +545,6 @@ final class TinyASREngine: TinyASRTranscribing, @unchecked Sendable {
 }
 
 private final class TinyASRNativeSession: TinyASRSessionHandle, @unchecked Sendable {
-    private static let maxAutoDetectBufferSamples = 16_000 * 30 // 30 seconds
-    private static let lidCheckThresholdsSamples = [24_000, 48_000, 96_000] // 1.5s, 3.0s, 6.0s
-    private static let liveSwitchConfidenceThreshold: Float = 0.65
-    private static let finalSwitchConfidenceThreshold: Float = 0.55
-    private static let finalLIDMinimumSamples = 8_000 // 0.5s
     private static let replayChunkSamples = 16_000
 
     private let engine: TinyASREngine
@@ -538,14 +558,19 @@ private final class TinyASRNativeSession: TinyASRSessionHandle, @unchecked Senda
     private var currentLanguageCode: String
     private var currentPackID: String
     private let lidBox: LoadedLIDModelBox?
+    private let autoDetectCandidates: [String]
     private let autoDetectCandidatesCSV: String
     private let autoDetectEnabled: Bool
+    private let canSwitchLanguages: Bool
+    private let preferredLocaleCodes: [String]
 
     private var parser = TinyASRTranscriptParser()
     private var bufferedAudio: [Float] = []
-    private var nextLIDCheckIndex = 0
-    private var languageLocked = false
+    private var lidState = TinyLIDSessionState()
+    private var lastEvaluatedSpeechSamples = 0
+    private var liveDetectedLanguage: String?
     private var totalSamplesPushed = 0
+    private var exceededReplayBuffer = false
     private var exceededMaxDuration = false
     private var isClosed = false
     private var isCancelled = false
@@ -571,8 +596,11 @@ private final class TinyASRNativeSession: TinyASRSessionHandle, @unchecked Senda
         self.currentLanguageCode = languageCode
         self.currentPackID = packID
         self.lidBox = lidBox
+        self.autoDetectCandidates = autoDetectCandidates
         self.autoDetectCandidatesCSV = autoDetectCandidates.joined(separator: ",")
-        self.autoDetectEnabled = lidBox != nil && autoDetectCandidates.count > 1
+        self.autoDetectEnabled = lidBox != nil && !autoDetectCandidates.isEmpty
+        self.canSwitchLanguages = lidBox != nil && autoDetectCandidates.count > 1
+        self.preferredLocaleCodes = Locale.preferredLanguages
     }
 
     deinit {
@@ -629,49 +657,86 @@ private final class TinyASRNativeSession: TinyASRSessionHandle, @unchecked Senda
         }
         totalSamplesPushed += samples.count
 
-        if autoDetectEnabled && !languageLocked {
-            let remainingCapacity = Self.maxAutoDetectBufferSamples - bufferedAudio.count
-            if remainingCapacity > 0 {
-                let sliceCount = min(remainingCapacity, samples.count)
-                bufferedAudio.append(contentsOf: samples.prefix(sliceCount))
+        if autoDetectEnabled && !exceededReplayBuffer {
+            if bufferedAudio.count + samples.count <= TinyLIDAutoDetector.maxReplayBufferSamples {
+                bufferedAudio.append(contentsOf: samples)
+            } else {
+                // Recording exceeded 60s; earlier speech-gated checks already ran, so release the replay buffer.
+                exceededReplayBuffer = true
+                bufferedAudio.removeAll(keepingCapacity: false)
             }
         }
 
         let eventsJSON = pushSamplesToNativeSession(session, samples: samples)
         let decodedEvents = (try? TinyASRTranscriptParser.decodeEvents(from: eventsJSON)) ?? []
         var snapshot = parser.apply(events: decodedEvents)
-        var switchedSession = false
+        var languageUpdated = false
 
-        if autoDetectEnabled && !languageLocked,
-           nextLIDCheckIndex < Self.lidCheckThresholdsSamples.count,
-           bufferedAudio.count >= Self.lidCheckThresholdsSamples[nextLIDCheckIndex] {
-            nextLIDCheckIndex += 1
-            if let detected = detectLanguageOnQueue(minConfidence: Self.liveSwitchConfidenceThreshold) {
-                languageLocked = true
-                engine.recordDetectedLanguageOnQueue(detected.canonicalLanguageCode)
-                if detected.canonicalLanguageCode.caseInsensitiveCompare(currentLanguageCode) != .orderedSame {
-                    if switchSessionAndReplayOnQueue(
-                        packID: detected.packID,
-                        languageCode: detected.canonicalLanguageCode
-                    ) {
-                        snapshot = parser.snapshot()
-                        switchedSession = true
+        if canSwitchLanguages && !exceededReplayBuffer,
+           lidState.shouldPollSpeech(bufferedRawSamples: bufferedAudio.count) {
+            let speech = extractSpeechOnQueue(from: bufferedAudio)
+            if let minConfidence = lidState.consumeReadyLiveThreshold(speechSamples: speech.count) {
+                lastEvaluatedSpeechSamples = speech.count
+                if let evaluation = evaluateSpeechOnQueue(speech) {
+                    let action = lidState.decideLive(
+                        evaluation: evaluation,
+                        currentLanguageCode: currentLanguageCode,
+                        minConfidence: minConfidence
+                    )
+                    switch action {
+                    case .confirmCurrent(_, let confidence):
+                        engine.recordDetectedLanguageOnQueue(currentLanguageCode)
+                        if liveDetectedLanguage != currentLanguageCode {
+                            liveDetectedLanguage = currentLanguageCode
+                            languageUpdated = true
+                        }
+                        QuillLogger.audio.info(
+                            "TinyLID confirmed '\(self.currentLanguageCode)' (\(Int((confidence * 100).rounded()))% at \(String(format: "%.1f", Double(speech.count) / 16_000.0))s speech)"
+                        )
+                    case .switchLanguage(let code, let confidence, let remember):
+                        if let resolved = engine.resolveInstalledPack(forLanguageCode: code, assets: assets) {
+                            if remember {
+                                engine.recordDetectedLanguageOnQueue(resolved.canonicalLanguageCode)
+                            }
+                            if resolved.canonicalLanguageCode.caseInsensitiveCompare(currentLanguageCode) != .orderedSame {
+                                if switchSessionAndReplayOnQueue(
+                                    packID: resolved.packID,
+                                    languageCode: resolved.canonicalLanguageCode
+                                ) {
+                                    snapshot = parser.snapshot()
+                                    liveDetectedLanguage = resolved.canonicalLanguageCode
+                                    languageUpdated = true
+                                    QuillLogger.audio.info(
+                                        "TinyLID live-switched to '\(resolved.canonicalLanguageCode)' (\(Int((confidence * 100).rounded()))% at \(String(format: "%.1f", Double(speech.count) / 16_000.0))s speech)"
+                                    )
+                                }
+                            } else if liveDetectedLanguage != resolved.canonicalLanguageCode {
+                                liveDetectedLanguage = resolved.canonicalLanguageCode
+                                languageUpdated = true
+                            }
+                        }
+                    case .none, .uninstalledLanguage:
+                        break
                     }
                 }
-                bufferedAudio.removeAll(keepingCapacity: false)
             }
         }
 
-        guard switchedSession || !decodedEvents.isEmpty else { return nil }
+        guard languageUpdated || !decodedEvents.isEmpty else { return nil }
 
         let committed = formatOutputText(snapshot.committed)
         let open = formatOutputText(snapshot.open)
         let tail = formatOutputText(snapshot.tail)
 
         if open.isEmpty && tail.isEmpty && !committed.isEmpty {
-            return .committed(committed)
+            return .committed(committed, detectedLanguage: liveDetectedLanguage)
         }
-        return .partial(committed: committed, open: open, tail: tail)
+        return .partial(
+            committed: committed,
+            open: open,
+            tail: tail,
+            detectedLanguage: liveDetectedLanguage
+        )
     }
 
     private func finishOnQueue() throws -> (text: String, languageCode: String) {
@@ -686,15 +751,49 @@ private final class TinyASRNativeSession: TinyASRSessionHandle, @unchecked Senda
             throw TinyASRError.cancelled
         }
 
-        if autoDetectEnabled && !languageLocked && bufferedAudio.count >= Self.finalLIDMinimumSamples {
-            if let detected = detectLanguageOnQueue(minConfidence: Self.finalSwitchConfidenceThreshold) {
-                languageLocked = true
-                engine.recordDetectedLanguageOnQueue(detected.canonicalLanguageCode)
-                if detected.canonicalLanguageCode.caseInsensitiveCompare(currentLanguageCode) != .orderedSame {
-                    _ = switchSessionAndReplayOnQueue(
-                        packID: detected.packID,
-                        languageCode: detected.canonicalLanguageCode
-                    )
+        if autoDetectEnabled && !exceededReplayBuffer && !bufferedAudio.isEmpty {
+            let speech = extractSpeechOnQueue(from: bufferedAudio)
+            let hasNewSpeech = !lidState.languageConfirmed || speech.count > lastEvaluatedSpeechSamples + 4_000
+            if hasNewSpeech && speech.count >= TinyLIDAutoDetector.finalEnergyFallbackMinimumSamples,
+               let evaluation = evaluateSpeechOnQueue(speech) {
+                let action = lidState.decideFinal(
+                    evaluation: evaluation,
+                    currentLanguageCode: currentLanguageCode
+                )
+                switch action {
+                case .uninstalledLanguage(let rawCode, let confidence):
+                    if engine.resolveInstalledPack(forLanguageCode: rawCode, assets: assets) == nil,
+                       let pack = TinyASRCatalog.pack(forLanguageCode: rawCode) {
+                        let langTitle = TinyASRCatalog.language(code: rawCode)?.title ?? rawCode.uppercased()
+                        QuillLogger.audio.info(
+                            "TinyLID detected uninstalled language '\(rawCode)' (\(Int((confidence * 100).rounded()))%); pack '\(pack.id)' not installed"
+                        )
+                        releaseNativeResourcesOnQueue()
+                        throw TinyASRError.detectedUninstalledLanguage(
+                            language: langTitle,
+                            packName: pack.displayName
+                        )
+                    }
+                case .confirmCurrent:
+                    engine.recordDetectedLanguageOnQueue(currentLanguageCode)
+                case .switchLanguage(let code, let confidence, let remember):
+                    if canSwitchLanguages,
+                       let resolved = engine.resolveInstalledPack(forLanguageCode: code, assets: assets) {
+                        if remember {
+                            engine.recordDetectedLanguageOnQueue(resolved.canonicalLanguageCode)
+                        }
+                        if resolved.canonicalLanguageCode.caseInsensitiveCompare(currentLanguageCode) != .orderedSame {
+                            _ = switchSessionAndReplayOnQueue(
+                                packID: resolved.packID,
+                                languageCode: resolved.canonicalLanguageCode
+                            )
+                            QuillLogger.audio.info(
+                                "TinyLID final-switched to '\(resolved.canonicalLanguageCode)' (\(Int((confidence * 100).rounded()))% across \(String(format: "%.1f", Double(speech.count) / 16_000.0))s speech)"
+                            )
+                        }
+                    }
+                case .none:
+                    break
                 }
             }
         }
@@ -725,42 +824,75 @@ private final class TinyASRNativeSession: TinyASRSessionHandle, @unchecked Senda
         return (text: finalText, languageCode: detectedCode)
     }
 
-    private func detectLanguageOnQueue(
-        minConfidence: Float
-    ) -> (packID: String, canonicalLanguageCode: String)? {
-        guard let lidBox, !bufferedAudio.isEmpty, !autoDetectCandidatesCSV.isEmpty else {
-            return nil
-        }
+    private func extractSpeechOnQueue(from audio: [Float]) -> [Float] {
+        guard !audio.isEmpty else { return [] }
 
-        var langOut = [CChar](repeating: 0, count: 64)
-        var probability: Float = 0
-
-        let status: Int32 = bufferedAudio.withUnsafeBufferPointer { pcmPtr in
-            guard let pcmBase = pcmPtr.baseAddress else { return -1 }
-            return autoDetectCandidatesCSV.withCString { candidatesPtr in
-                tinylid_detect(
-                    lidBox.pointer,
-                    pcmBase,
-                    pcmPtr.count,
-                    candidatesPtr,
-                    &langOut,
-                    langOut.count,
-                    &probability
-                )
+        if let lidBox, lidBox.hasVAD {
+            var out = [Float](repeating: 0, count: audio.count)
+            let count: Int64 = audio.withUnsafeBufferPointer { inPtr in
+                guard let inBase = inPtr.baseAddress else { return -1 }
+                return out.withUnsafeMutableBufferPointer { outPtr in
+                    guard let outBase = outPtr.baseAddress else { return -1 }
+                    return tinylid_speech(lidBox.pointer, inBase, inPtr.count, outBase)
+                }
+            }
+            if count >= Int64(TinyLIDAutoDetector.finalEnergyFallbackMinimumSamples) {
+                let sampleCount = min(Int(count), out.count)
+                return Array(out.prefix(sampleCount))
             }
         }
 
-        guard status == 1, probability >= minConfidence else {
+        // Fall back to adaptive noise-floor energy extraction when Silero VAD misses quiet or brief speech.
+        return TinyLIDAutoDetector.extractSpeechByEnergy(audio)
+    }
+
+    private func evaluateSpeechOnQueue(_ speech: [Float]) -> TinyLIDEvaluation? {
+        guard let lidBox,
+              !speech.isEmpty,
+              !lidBox.languages.isEmpty,
+              !autoDetectCandidatesCSV.isEmpty else {
             return nil
         }
 
-        let rawCode = langOut.withUnsafeBufferPointer { ptr -> String in
-            guard let base = ptr.baseAddress else { return "" }
-            return String(cString: base)
-        }
-        guard !rawCode.isEmpty else { return nil }
+        let sampleCount = min(speech.count, TinyLIDAutoDetector.maxLIDSamples)
+        var rawProbs = [Float](repeating: 0, count: lidBox.languages.count)
+        var restrictedProbs = [Float](repeating: 0, count: lidBox.languages.count)
 
-        return engine.resolveInstalledPack(forLanguageCode: rawCode, assets: assets)
+        let predictStatus: Int32 = speech.withUnsafeBufferPointer { pcmPtr in
+            guard let pcmBase = pcmPtr.baseAddress else { return -1 }
+            return rawProbs.withUnsafeMutableBufferPointer { outPtr in
+                guard let outBase = outPtr.baseAddress else { return -1 }
+                return tinylid_predict_parallel(
+                    lidBox.pointer,
+                    pcmBase,
+                    sampleCount,
+                    UInt32(TinyLIDAutoDetector.sampleRate),
+                    0,
+                    outBase
+                )
+            }
+        }
+        guard predictStatus == 0 else { return nil }
+
+        let restrictStatus: Int32 = rawProbs.withUnsafeBufferPointer { inPtr in
+            guard let inBase = inPtr.baseAddress else { return -1 }
+            return restrictedProbs.withUnsafeMutableBufferPointer { outPtr in
+                guard let outBase = outPtr.baseAddress else { return -1 }
+                return autoDetectCandidatesCSV.withCString { candidatesPtr in
+                    tinylid_restrict(lidBox.pointer, inBase, candidatesPtr, outBase)
+                }
+            }
+        }
+        guard restrictStatus == 0 else { return nil }
+
+        return TinyLIDAutoDetector.evaluate(
+            modelLanguages: lidBox.languages,
+            rawProbs: rawProbs,
+            restrictedProbs: restrictedProbs,
+            installedCandidates: autoDetectCandidates,
+            currentLanguageCode: currentLanguageCode,
+            preferredLocaleCodes: preferredLocaleCodes
+        )
     }
 
     private func switchSessionAndReplayOnQueue(packID: String, languageCode: String) -> Bool {

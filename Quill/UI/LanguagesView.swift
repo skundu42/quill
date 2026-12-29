@@ -158,6 +158,29 @@ struct LanguagesView: View {
                 .frame(width: 240)
                 .disabled(state.phase.isActive)
             }
+
+            if preferences.languageCode.isEmpty,
+               modelManager.isReady,
+               !modelManager.hasLIDModel,
+               !modelManager.isDownloading {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(QuillBrand.amber)
+                    Text("TinyLID language detector is missing. Download it to enable automatic language switching.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Button("Download TinyLID") {
+                        Task { await modelManager.ensureCoreAssetsInstalled() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(QuillBrand.signal)
+                    .foregroundStyle(QuillBrand.ink)
+                    .controlSize(.small)
+                    .disabled(state.phase.isActive)
+                }
+                .padding(.top, 8)
+            }
         }
     }
 
