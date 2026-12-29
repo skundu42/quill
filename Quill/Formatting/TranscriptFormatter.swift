@@ -907,7 +907,8 @@ struct TranscriptFormatter {
         let cleaned = lines.map { line -> String in
             var value = line
             value = replacingRegex(#"[ \t]+"#, in: value, withLiteral: " ")
-            value = replacingRegex(#"\s+([,.;:!?])"#, in: value, withTemplate: "$1")
+            value = replacingRegex(#"\s+([,;:!?])"#, in: value, withTemplate: "$1")
+            value = replacingRegex(#"\s+\.(?![\p{L}\p{N}])"#, in: value, withLiteral: ".")
             value = replacingRegex(#"([,;!?])([^\s\d.,;:!?)\]"'])"#, in: value, withTemplate: "$1 $2")
             return value.trimmingCharacters(in: .whitespaces)
         }
