@@ -9,7 +9,7 @@ final class UIRegressionTests: XCTestCase {
     func testAccessibilityPressStartsShortcutRecording() throws {
         let button = ShortcutRecorderButton()
         button.shortcut = .defaultDictation
-        var recorded: KeyboardShortcut?
+        var recorded: Quill.KeyboardShortcut?
         button.onRecord = { recorded = $0 }
 
         _ = button.accessibilityPerformPress()
@@ -20,7 +20,7 @@ final class UIRegressionTests: XCTestCase {
             characters: "d", charactersIgnoringModifiers: "d",
             isARepeat: false, keyCode: UInt16(kVK_ANSI_D)
         )))
-        XCTAssertEqual(recorded, KeyboardShortcut(keyCode: UInt32(kVK_ANSI_D), modifiers: [.command, .option]))
+        XCTAssertEqual(recorded, Quill.KeyboardShortcut(keyCode: UInt32(kVK_ANSI_D), modifiers: [.command, .option]))
         XCTAssertEqual(button.title, recorded?.title)
 
         button.isEnabled = false
@@ -31,7 +31,7 @@ final class UIRegressionTests: XCTestCase {
     func testEscapeCancelsShortcutRecordingWithoutOverwritingShortcut() throws {
         let button = ShortcutRecorderButton()
         button.shortcut = .defaultDictation
-        var recorded: KeyboardShortcut?
+        var recorded: Quill.KeyboardShortcut?
         button.onRecord = { recorded = $0 }
 
         _ = button.accessibilityPerformPress()
@@ -44,7 +44,7 @@ final class UIRegressionTests: XCTestCase {
         )))
 
         XCTAssertNil(recorded)
-        XCTAssertEqual(button.title, KeyboardShortcut.defaultDictation.title)
+        XCTAssertEqual(button.title, Quill.KeyboardShortcut.defaultDictation.title)
     }
 
     func testIndicatorRemainsVisibleAfterAnImmediateRestart() async throws {
